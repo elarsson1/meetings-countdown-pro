@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import ssl
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
+
+import certifi
 
 from PyQt6.QtCore import Qt, QRectF, QSize, QThread, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPalette, QPixmap
@@ -62,7 +65,10 @@ class _UpdateCheckThread(QThread):
             owner_repo = match.group(1)
             api_url = f"https://api.github.com/repos/{owner_repo}/releases/latest"
             req = Request(api_url, headers={"Accept": "application/vnd.github+json"})
-            with urlopen(req, timeout=10) as resp:
+            # python.org Python's OpenSSL has no CA store of its own, so
+            # verify against certifi's bundle (also what requests uses).
+            ctx = ssl.create_default_context(cafile=certifi.where())
+            with urlopen(req, timeout=10, context=ctx) as resp:
                 data = json.loads(resp.read())
             tag = data.get("tag_name", "")
             html_url = data.get("html_url", "")

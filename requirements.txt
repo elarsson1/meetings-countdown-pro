@@ -3,3 +3,4 @@ PyQt6-Qt6>=6.11,<7
 pyobjc-core>=12.2
 pyobjc-framework-EventKit>=12.2
 requests>=2.34,<3
+certifi>=2026.10.19

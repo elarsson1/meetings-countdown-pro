@@ -99,3 +99,41 @@ class TestUpdateResult:
         w._on_update_result(__version__, "https://example.com")
         assert w._update_btn.isEnabled()
         assert w._update_btn.text() == "Check for Updates"
+
+
+class TestUpdateCheckThread:
+    def test_uses_certifi_ca_bundle(self, monkeypatch):
+        # python.org Python ships no CA store, so the request must carry an
+        # SSL context loaded from certifi or verification fails.
+        import io
+        import json
+        import ssl
+
+        import certifi
+
+        from meetings_countdown_pro import about_window
+
+        captured = {}
+        loaded = []
+        real_load = ssl.SSLContext.load_verify_locations
+
+        def fake_load(self, cafile=None, *args, **kwargs):
+            loaded.append(cafile)
+            return real_load(self, cafile, *args, **kwargs)
+
+        def fake_urlopen(req, timeout=None, context=None):
+            captured["context"] = context
+            body = json.dumps({"tag_name": "v9.9.9", "html_url": "https://x"})
+            return io.BytesIO(body.encode())
+
+        monkeypatch.setattr(ssl.SSLContext, "load_verify_locations", fake_load)
+        monkeypatch.setattr(about_window, "urlopen", fake_urlopen)
+
+        results = []
+        t = _UpdateCheckThread("https://github.com/owner/repo")
+        t.finished.connect(lambda v, u: results.append((v, u)))
+        t.run()
+
+        assert isinstance(captured["context"], ssl.SSLContext)
+        assert certifi.where() in loaded
+        assert results == [("9.9.9", "https://x")]
