@@ -250,18 +250,25 @@ These are used by the About dialog, the PyInstaller spec (bundle version, Info.p
 
 6. **Zip the app bundle** for distribution:
    ```bash
-   cd dist && zip -yr "Meetings Countdown Pro.zip" "Meetings Countdown Pro.app" && cd ..
+   cd dist && zip -yr "Meetings-Countdown-Pro-macOS-arm64.zip" "Meetings Countdown Pro.app" && cd ..
    ```
+   The release asset is always named `Meetings-Countdown-Pro-macOS-arm64.zip` — the same name for every version (the release tag carries the version). Do not zip to a name with spaces: GitHub silently replaces spaces with dots on upload (e.g. `Meetings.Countdown.Pro.zip`).
 
-7. **Create the GitHub release:**
+7. **Write the release notes.** Start with a `## What's new` section describing the changes, then a `---` divider, then the `## Installation` section copied verbatim from the previous release, so every release carries the install and Gatekeeper bypass steps. Copy it with:
    ```bash
-   gh release create v<VERSION> "dist/Meetings Countdown Pro.zip" \
+   gh release view v<PREVIOUS_VERSION> --json body -q .body | sed -n '/^## Installation/,$p'
+   ```
+   Check that the download step in the copied section names the asset from step 6.
+
+8. **Create the GitHub release:**
+   ```bash
+   gh release create v<VERSION> "dist/Meetings-Countdown-Pro-macOS-arm64.zip" \
      --title "v<VERSION>" \
-     --notes "Release notes here"
+     --notes-file release-notes.md
    ```
    Replace `<VERSION>` with the version string (e.g., `1.0.0`). Tag with a `v` prefix (e.g., `v1.0.0`) — the update checker strips the `v` when comparing versions.
 
-8. **Verify the update check** — open the About dialog in a previous version and click "Check for Updates" to confirm it detects the new release.
+9. **Verify the update check** — open the About dialog in a previous version and click "Check for Updates" to confirm it detects the new release.
 
 ## Configuration Files
 
