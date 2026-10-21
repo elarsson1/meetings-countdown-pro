@@ -346,3 +346,32 @@ class TestCountdownClose:
 
         app._countdown_window.close()
         assert app._countdown_window is None
+
+
+# ===================================================================
+# Qt status item crash workaround (macOS 27)
+# ===================================================================
+
+class TestStatusItemPatch:
+    def test_delegate_methods_replaced(self, mock_app):
+        import objc
+        mock_app()
+        try:
+            cls = objc.lookUpClass("QStatusItemDelegate")
+        except objc.nosuchclass_error:
+            pytest.skip("Qt cocoa platform plugin not loaded")
+        inst = cls.alloc().init()
+        # The original implementations dereference NSApp.currentEvent and the
+        # owning tray icon; the no-ops must be safe to dispatch natively.
+        inst.performSelector_withObject_(b"statusItemMenuBeganTracking:", None)
+        inst.performSelector_(b"statusItemClicked")
+
+    def test_missing_delegate_class_is_skipped(self, monkeypatch):
+        import objc
+        from meetings_countdown_pro import app as app_module
+
+        def _raise(name):
+            raise objc.nosuchclass_error(name)
+
+        monkeypatch.setattr(app_module.objc, "lookUpClass", _raise)
+        assert app_module.patch_qt_status_item_delegate() is False

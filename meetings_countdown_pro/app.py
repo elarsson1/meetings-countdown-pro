@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
+import objc
 from PyQt6.QtCore import QByteArray, QTimer, Qt
 from PyQt6.QtGui import QAction, QActionGroup, QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
@@ -29,6 +30,45 @@ log = logging.getLogger(__name__)
 ASSETS = Path(__file__).parent / "assets"
 POLL_INTERVAL_MS = 30_000  # 30 seconds
 MIN_COUNTDOWN_SECONDS = 5  # Skip countdown if less than this
+
+
+def _no_op_began_tracking(self, notification) -> None:
+    pass
+
+
+def _no_op_clicked(self) -> None:
+    pass
+
+
+def patch_qt_status_item_delegate() -> bool:
+    """Work around a Qt crash when the menu bar menu opens on macOS 27.
+
+    Qt's QStatusItemDelegate reads ``NSApp.currentEvent.clickCount`` when the
+    status item menu begins tracking (and on click) without checking that the
+    current event is a mouse event. macOS 27 opens status item menus via a
+    scene action where the current event may be a non-mouse event (e.g. after
+    closing the About dialog), so AppKit raises an assertion and the app
+    aborts. Both methods only exist to emit QSystemTrayIcon.activated, which
+    this app does not use, so we replace them with no-ops.
+
+    Fixed upstream in qtbase 65020b4; remove once a PyQt6-Qt6 release ships it.
+    Returns True if the patch was applied.
+    """
+    try:
+        cls = objc.lookUpClass("QStatusItemDelegate")
+    except objc.nosuchclass_error:
+        log.debug("QStatusItemDelegate not loaded; skipping tray patch")
+        return False
+    objc.classAddMethods(cls, [
+        objc.selector(
+            _no_op_began_tracking,
+            selector=b"statusItemMenuBeganTracking:",
+            signature=b"v@:@",
+        ),
+        objc.selector(_no_op_clicked, selector=b"statusItemClicked", signature=b"v@:"),
+    ])
+    log.debug("Patched QStatusItemDelegate to avoid NSEvent clickCount crash")
+    return True
 
 
 class App:
@@ -129,6 +169,7 @@ class App:
 
         self._tray.setContextMenu(self._menu)
         self._tray.show()
+        patch_qt_status_item_delegate()
 
     def _set_mode(self, mode: str) -> None:
         self._settings.mode = mode

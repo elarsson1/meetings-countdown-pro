@@ -6,7 +6,7 @@ Testing plan covering all functionality defined in SPEC.md v1.0.
 
 ## Automated Tests
 
-228 automated tests cover business logic, filter logic, audio sync math, countdown window state, the App controller, and the About dialog. Run them with:
+250 automated tests cover business logic, filter logic, audio sync math, countdown window state, the App controller, and the About dialog. Run them with:
 
 ```bash
 source venv/bin/activate
@@ -20,7 +20,7 @@ pytest -v
 | `test_settings.py` | 32 | Validation clamping (duration, offset, volume, enums), save/load round-trip, corrupt/missing file handling, continue_after_join default |
 | `test_countdown_window.py` | 28 | Phase transitions, join/mute button visibility, close signals, color transitions, multi-meeting rendering, join-closes-window behavior |
 | `test_working_hours.py` | 27 | Day/time filtering, combined day+time, settings validation (invalid days, times, dedup) |
-| `test_app.py` | 25 | Menu structure, polling, scheduling, dedup, back-to-back handling (skip/silent/default), mode toggle, one-at-a-time |
+| `test_app.py` | 27 | Menu structure, polling, scheduling, dedup, back-to-back handling (skip/silent/default), mode toggle, one-at-a-time, macOS 27 tray crash workaround |
 | `test_filters.py` | 18 | Full filter matrix (canceled, declined, tentative, all-day, free, video-only, combinations) |
 | `test_audio_sync.py` | 15 | Audio sync math: seek position + delay for all D vs C scenarios including late start |
 | `test_agent_launcher.py` | 15 | JSON building, command assembly, shell escaping, script writing, launch orchestration |
@@ -87,6 +87,7 @@ The manual checklist below covers everything that the automated tests do not: vi
 - [ ] Detects meetings across the entire day, not just the next few minutes
 - [ ] "Settings..." opens the Settings window
 - [ ] "About Meetings Countdown Pro" opens the About dialog
+- [ ] After closing the About dialog with OK, reopening the menu bar menu works and the app stays running (macOS 27 Qt `clickCount` crash workaround)
 - [ ] "Quit Meetings Countdown Pro" exits the app
 
 #### 3.1 Icon States
