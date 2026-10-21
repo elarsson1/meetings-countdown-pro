@@ -49,7 +49,7 @@ Popular choices: the BBC News Countdown, a dramatic orchestral piece, or the Jeo
 
 ## Requirements
 
-- macOS 12 (Monterey) or later
+- macOS 13 (Ventura) or later
 - Apple Silicon Mac
 - At least one calendar account configured in macOS Calendar (iCloud, Google, Microsoft 365, Exchange, CalDAV — anything that syncs to Calendar.app)
 - An anchor desk for your home office is not a strict requirement, but imagine the possibilities. If you're on a budget, a broadcast studio virtual background will do in a pinch.

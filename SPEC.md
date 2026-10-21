@@ -26,7 +26,7 @@ The application runs as a background process with a macOS menu bar presence, pol
 | Favicon Retrieval | `requests` with aggressive timeouts; fallback to Google's favicon service |
 | Configuration | JSON file(s) in `~/.config/meetings-countdown-pro/` |
 | Packaging | PyInstaller for native macOS .app bundle (self-contained, no Python required by end user) |
-| Minimum macOS Version | macOS 12 (Monterey) |
+| Minimum macOS Version | macOS 13 (Ventura) — set by Qt 6.11; see Section 14.3 |
 
 ---
 
@@ -539,7 +539,7 @@ When the countdown for Meeting B would fire while Meeting A is still in progress
 
 ### 14.1 Development Environment
 
-- **Python:** Python 3.14+ from the [python.org macOS framework installer](https://www.python.org/downloads/macos/) (recommended). This provides a proper framework build (required for full macOS GUI integration via pyobjc), is actively maintained, and installs to `/Library/Frameworks/Python.framework/` without conflicting with system or Homebrew Python. Homebrew Python also works but `brew upgrade` can silently break virtual environments.
+- **Python:** Python 3.14+ from the [python.org macOS framework installer](https://www.python.org/downloads/macos/) (recommended). This provides a proper framework build (required for full macOS GUI integration via pyobjc), is actively maintained, and installs to `/Library/Frameworks/Python.framework/` without conflicting with system or Homebrew Python. Homebrew Python works for development but `brew upgrade` can silently break virtual environments, and it must not be used for release builds (see 14.3).
 - **Why not system Python:** macOS ships Python 3.9.6 via Xcode CLT, but it is EOL, frozen in place, and `pyobjc` has dropped 3.9 support. System Python is an Apple internal dependency, not intended for third-party development.
 - **Virtual environment:** A standard `venv` created from the python.org interpreter, stored in the project directory.
 - **Setup process for contributors:**
@@ -593,7 +593,8 @@ meetings-countdown-pro/
 ### 14.3 Distribution
 
 - **For developers / GitHub:** Install Python 3.14+ from python.org (recommended), clone, create venv, `pip install -r requirements.txt` (see 13.1).
-- **For end users:** PyInstaller bundles the application into a self-contained `Meetings Countdown Pro.app`. This includes the Python interpreter and all dependencies — end users do not need Python installed. The `.app` is code-signed (ad-hoc at minimum) and notarized for distribution.
+- **For end users:** PyInstaller bundles the application into a self-contained `Meetings Countdown Pro.app`. This includes the Python interpreter and all dependencies — end users do not need Python installed.
+- **Minimum macOS:** The bundle's minimum macOS is the highest deployment target of anything inside it. Qt 6.11 requires macOS 13, so that is the app's minimum. The bundled interpreter must come from python.org (targets macOS 11); Homebrew's Python targets the build host's macOS and would raise the minimum to that version. The PyInstaller spec refuses to build if the interpreter targets a newer macOS than `MIN_MACOS`. The `.app` is code-signed (ad-hoc at minimum) and notarized for distribution.
 - **No system interference:** The app writes only to `~/.config/meetings-countdown-pro/` and optionally `~/Library/LaunchAgents/` (if Launch at Login is enabled). No root access required. No modifications to system Python or system-level directories.
 - **DMG distribution:** The `.app` bundle is packaged in a DMG for easy drag-to-Applications installation.
 
@@ -655,7 +656,7 @@ The following are explicitly **not** in the initial version:
 | 9 | Attendee count in menu bar | No — keep menu bar line simple |
 | 10 | Negative clock offset | Yes, allow -2000 to +2000 ms |
 | 11 | Display name parsing | Parse name from `"Name" <email>` format if present; show bare email as-is otherwise |
-| 12 | Python version | Python 3.14+ from python.org framework installer recommended (system Python 3.9 is EOL and incompatible with pyobjc) |
+| 12 | Python version | Python 3.14+ from python.org framework installer recommended, and required for release builds (system Python 3.9 is EOL and incompatible with pyobjc; Homebrew Python targets the host macOS) |
 | 13 | Packaging tool | PyInstaller (over py2app) — better maintained, handles PyQt6 and code signing well |
 | 14 | AI Integration data format | Single `{MeetingData}` JSON variable — avoids many template variables, handles simultaneous meetings cleanly |
 | 15 | AI Integration terminal support | Terminal.app, iTerm2, and Ghostty 1.3+ (all via AppleScript). No auto-detection of installed terminals. |

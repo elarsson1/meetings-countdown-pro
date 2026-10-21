@@ -3,11 +3,26 @@
 
 import os
 import sys
+import sysconfig
 from pathlib import Path
 
 # Import version from the package so there's a single source of truth
 sys.path.insert(0, SPECPATH)
 from meetings_countdown_pro import __version__
+
+# Oldest macOS the bundle supports. Qt 6.11 requires macOS 13.
+MIN_MACOS = "13.0"
+
+# The bundled interpreter must not target a newer macOS than MIN_MACOS.
+# Homebrew Python is built for the host OS (e.g. macOS 27), which produces
+# an app that won't launch on older releases. Use the python.org installer.
+_py_target = sysconfig.get_config_var("MACOSX_DEPLOYMENT_TARGET") or "0"
+if tuple(map(int, _py_target.split("."))) > tuple(map(int, MIN_MACOS.split("."))):
+    raise SystemExit(
+        f"Python at {sys.executable} targets macOS {_py_target}, newer than "
+        f"the app's minimum of macOS {MIN_MACOS}. Build with the python.org "
+        f"framework installer instead (see CONTRIBUTING.md)."
+    )
 
 block_cipher = None
 
@@ -84,7 +99,7 @@ app = BUNDLE(
         "CFBundleDisplayName": "Meetings Countdown Pro",
         "CFBundleShortVersionString": __version__,
         "CFBundleVersion": __version__,
-        "LSMinimumSystemVersion": "12.0",
+        "LSMinimumSystemVersion": MIN_MACOS,
         "LSUIElement": True,            # Menu-bar app — no Dock icon
         "NSCalendarsUsageDescription":
             "Meetings Countdown Pro needs calendar access to show "

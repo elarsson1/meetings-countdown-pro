@@ -4,8 +4,8 @@ Thanks for your interest in contributing! This guide covers everything you need 
 
 ## Prerequisites
 
-- **macOS 12+** (Monterey or later)
-- **Python 3.14+** from the [python.org macOS installer](https://www.python.org/downloads/macos/) (recommended). Homebrew Python also works, but be aware that `brew upgrade` can silently break virtual environments. Do not use the system Python shipped with Xcode Command Line Tools (3.9, EOL).
+- **macOS 13+** (Ventura or later)
+- **Python 3.14+** from the [python.org macOS installer](https://www.python.org/downloads/macos/) (recommended). Homebrew Python works for development, but `brew upgrade` can silently break virtual environments, and **release builds must use python.org Python** (see [Building the macOS App Bundle](#building-the-macos-app-bundle)). Do not use the system Python shipped with Xcode Command Line Tools (3.9, EOL).
 - **Xcode Command Line Tools** (for `codesign` and `iconutil`):
   ```bash
   xcode-select --install
@@ -102,6 +102,24 @@ The Settings window has two test buttons at the bottom:
 These are useful for testing UI changes, audio sync, and animation timing without waiting for a real meeting.
 
 ## Building the macOS App Bundle
+
+### Use python.org Python
+
+Release builds **must** use a venv created from the [python.org macOS installer](https://www.python.org/downloads/macos/), not Homebrew. PyInstaller bundles the interpreter you build with, and Homebrew's Python is compiled for the OS it was built on (e.g. macOS 27), so the resulting app won't launch on older macOS versions. The python.org build targets macOS 11 on Apple Silicon (10.15 for its Intel slice), below the app's macOS 13 minimum (set by Qt 6.11).
+
+The spec file enforces this: the build fails if the interpreter targets a newer macOS than `MIN_MACOS` in `MeetingsCountdownPro.spec`. To check a venv yourself (python.org prints `10.15`; Homebrew prints the host macOS version, e.g. `27`):
+
+```bash
+python -c "import sysconfig; print(sysconfig.get_config_var('MACOSX_DEPLOYMENT_TARGET'))"
+```
+
+If you need a fresh release venv:
+
+```bash
+/Library/Frameworks/Python.framework/Versions/3.15/bin/python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements-dev.txt pyinstaller
+```
 
 ### Install PyInstaller
 
@@ -246,7 +264,11 @@ These are used by the About dialog, the PyInstaller spec (bundle version, Info.p
    pyinstaller MeetingsCountdownPro.spec --noconfirm && codesign --force --deep -s - "dist/Meetings Countdown Pro.app"
    ```
 
-5. **Verify the build** — launch the `.app` from `dist/`, open About, and confirm the version string is correct.
+5. **Verify the build** — launch the `.app` from `dist/`, open About, and confirm the version string is correct. Then confirm nothing in the bundle requires a newer macOS than the stated minimum (the highest value printed should be `13.0` or lower):
+   ```bash
+   find "dist/Meetings Countdown Pro.app" -type f \( -perm +111 -o -name '*.so' -o -name '*.dylib' \) \
+     -exec vtool -show-build {} \; 2>/dev/null | awk '/minos/{print $2}' | sort -V | tail -1
+   ```
 
 6. **Zip the app bundle** for distribution:
    ```bash

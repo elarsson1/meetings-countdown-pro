@@ -20,4 +20,4 @@ pip install -r requirements.txt
 python -m meetings_countdown_pro
 ```
 
-Requires Python 3.14+ (python.org framework build recommended, though Homebrew also works).
+Requires Python 3.14+. Homebrew Python is fine for dev, but release builds must use the python.org framework build — Homebrew's targets the host macOS and breaks the app on older versions. Minimum supported macOS is 13 (Qt 6.11).
