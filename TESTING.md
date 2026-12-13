@@ -6,7 +6,7 @@ Testing plan covering all functionality defined in SPEC.md v1.0.
 
 ## Automated Tests
 
-312 automated tests cover business logic, filter logic, audio sync math, tick/audio sync diagnostics, countdown window state, the App controller, and the About dialog. Run them with:
+315 automated tests cover business logic, filter logic, audio sync math, tick/audio sync diagnostics, countdown window state, the App controller, and the About dialog. Run them with:
 
 ```bash
 source venv/bin/activate
@@ -19,7 +19,7 @@ pytest -v
 | `test_meeting.py` | 44 | Attendee parsing, video link regex (Zoom/Meet/Teams), classify attendees, summary, JSON serialization, notification key |
 | `test_settings.py` | 33 | Validation clamping (duration, offset, volume, enums), save/load round-trip, corrupt/missing file handling, continue_after_join default |
 | `test_countdown_window.py` | 57 | Phase transitions, join/mute button visibility, close signals, color transitions, multi-meeting rendering, join-closes-window behavior, meeting-anchored tick schedule (offset, audio shift, late and very late ticks), LIVE and auto-join timing |
-| `test_working_hours.py` | 27 | Day/time filtering, combined day+time, settings validation (invalid days, times, dedup) |
+| `test_working_hours.py` | 30 | Day/time filtering, combined day+time, settings validation (invalid days, times, dedup), DST-independent test dates |
 | `test_app.py` | 27 | Menu structure, polling, scheduling, dedup, back-to-back handling (skip/silent/default), mode toggle, one-at-a-time, macOS 27 tray crash workaround |
 | `test_filters.py` | 18 | Full filter matrix (canceled, declined, tentative, all-day, free, video-only, combinations) |
 | `test_audio_sync.py` | 21 | Audio sync math: seek position + delay for all D vs C scenarios including late start; audio start estimation from position steps, lag measurement, seek recomputed at load |
@@ -28,7 +28,7 @@ pytest -v
 | `test_agent_launcher.py` | 18 | JSON building, command assembly, shell escaping, script writing, launch orchestration |
 | `test_about_window.py` | 16 | Dialog rendering, version/copyright display, OK button, update check button, semver comparison, update result states (up to date, new version, error) |
 | `test_notification_state.py` | 9 | Mark/check, persistence across instances, 24h pruning, corrupt file recovery |
-| **Total** | **312** | **~2.5 second runtime** |
+| **Total** | **315** | **~2.5 second runtime** |
 
 The manual checklist below covers everything that the automated tests do not: visual appearance, real audio playback, live EventKit integration, macOS system behavior, and end-to-end workflows.
 

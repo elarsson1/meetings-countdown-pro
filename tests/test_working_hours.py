@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone, timedelta
 
 import pytest
@@ -26,13 +27,42 @@ def _within(meeting_start: datetime, **settings_kw) -> bool:
 
 
 def _local_dt(year, month, day, hour, minute=0):
-    """Create a timezone-aware local datetime."""
-    from datetime import timezone as tz
-    import time
+    """Create a timezone-aware datetime for that local wall-clock time.
 
-    # Use the local timezone
-    local_tz = datetime.now().astimezone().tzinfo
-    return datetime(year, month, day, hour, minute, tzinfo=local_tz)
+    Uses the UTC offset in effect on that date, not today's: attaching
+    today's offset shifts dates on the other side of a DST change by an hour.
+    """
+    return datetime(year, month, day, hour, minute).astimezone()
+
+
+@pytest.fixture
+def new_york_tz(monkeypatch):
+    """Run under a DST-observing zone, independent of the machine's settings."""
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+class TestLocalDtHelper:
+    """Regression: the helper once used today's offset, so these tests failed
+    whenever they ran on the other side of a DST change from the test dates."""
+
+    def test_offset_follows_the_date(self, new_york_tz):
+        assert _local_dt(2026, 1, 15, 9).utcoffset() == timedelta(hours=-5)
+        assert _local_dt(2026, 7, 15, 9).utcoffset() == timedelta(hours=-4)
+
+    def test_wall_clock_time_preserved(self, new_york_tz):
+        for month in (1, 4, 7, 11):
+            local = _local_dt(2026, month, 2, 8, 59).astimezone()
+            assert (local.hour, local.minute) == (8, 59)
+
+    def test_boundary_across_dst(self, new_york_tz):
+        """8:59 is blocked and 9:00 allowed in both winter and summer."""
+        for month in (1, 7):
+            assert _within(_local_dt(2026, month, 14, 8, 59), working_hours_enabled=True) is False
+            assert _within(_local_dt(2026, month, 14, 9, 0), working_hours_enabled=True) is True
 
 
 # ===================================================================
