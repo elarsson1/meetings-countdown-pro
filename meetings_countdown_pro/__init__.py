@@ -1,6 +1,6 @@
 """Meetings Countdown Pro — broadcast-style countdown for calendar meetings."""
 
-__version__ = "1.2.1"
+__version__ = "2.0.0"
 __app_name__ = "Meetings Countdown Pro"
 __author__ = "Axel Larsson"
 __author_email__ = "axel@axeltech.com"
