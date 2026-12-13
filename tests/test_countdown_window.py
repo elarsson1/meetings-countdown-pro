@@ -84,6 +84,14 @@ def _make_window(qtbot, meetings, *, mode="silent", sound_file="", internal_doma
     settings = Settings(mode=mode, sound_file=sound_file, internal_domain=internal_domain, **settings_kw)
     win = CountdownWindow(meetings, settings, audio, favicons)
     qtbot.addWidget(win)
+    # Keep the window referenced until pytest-qt has closed it. qtbot only
+    # holds a weak reference, and the window sits in a reference cycle, so
+    # once the test returns it would be garbage while still on screen. If
+    # the cycle collector then runs during pytest-qt's teardown repaint
+    # (PyQt calls into Python mid-paint), it deletes the window being
+    # painted and the process segfaults. The real app holds its window for
+    # as long as it is shown.
+    qtbot.__dict__.setdefault("_kept_windows", []).append(win)
     win.show()
     qtbot.waitExposed(win)
     return win, audio
