@@ -92,14 +92,17 @@ This sets the log level to `DEBUG` (default is `INFO`). Log output goes to stder
 | `agent_launcher.py` | AI integration command assembly, terminal launch |
 | `settings_window.py` | Settings save/load issues |
 
-### Test Mode (Settings UI)
+### Tick / Audio Sync Diagnostics
 
-The Settings window has two test buttons at the bottom:
+With `--debug`, every countdown also writes timing diagnostics to `~/.config/meetings-countdown-pro/sync.log` (rotating, about 1 MB × 3), tagged `[sync]`. The fields are defined at the top of `meetings_countdown_pro/sync_diagnostics.py`. The useful ones:
 
-- **Test Countdown** — runs a full countdown using your configured duration and audio file with a fake meeting
-- **Quick Test (10s)** — runs an abbreviated 10-second countdown for quick iteration
+- `late` — how long after its due time a tick fired.
+- `shift` — how far the ticks were moved to follow the measured audio lag.
+- `audio_err` / `beat_err` — how far the music is behind the meeting-anchored schedule, and how far each tick lands from its beat after allowing for the clock offset, according to the player's position (excludes output-device latency).
+- `main thread stall` — the event loop went that long without servicing timers.
+- `summary` — one line per countdown: catch-ups, worst lateness, stalls, beat error mean and spread.
 
-These are useful for testing UI changes, audio sync, and animation timing without waiting for a real meeting.
+Without `--debug` only a one-line "Audio lag … visual ticks shifted by …" message and any catch-up warnings are logged.
 
 ## Building the macOS App Bundle
 
@@ -199,7 +202,7 @@ pyinstaller MeetingsCountdownPro.spec --noconfirm && codesign --force --deep -s 
 
 ## Testing
 
-The project has an automated test suite (250 tests) and a manual test checklist. See [TESTING.md](./TESTING.md) for full details.
+The project has an automated test suite (312 tests) and a manual test checklist. See [TESTING.md](./TESTING.md) for full details.
 
 ### Running Automated Tests
 

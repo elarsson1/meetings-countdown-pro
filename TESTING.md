@@ -6,7 +6,7 @@ Testing plan covering all functionality defined in SPEC.md v1.0.
 
 ## Automated Tests
 
-250 automated tests cover business logic, filter logic, audio sync math, countdown window state, the App controller, and the About dialog. Run them with:
+312 automated tests cover business logic, filter logic, audio sync math, tick/audio sync diagnostics, countdown window state, the App controller, and the About dialog. Run them with:
 
 ```bash
 source venv/bin/activate
@@ -17,16 +17,18 @@ pytest -v
 | Test file | Tests | What it covers |
 |-----------|-------|----------------|
 | `test_meeting.py` | 44 | Attendee parsing, video link regex (Zoom/Meet/Teams), classify attendees, summary, JSON serialization, notification key |
-| `test_settings.py` | 32 | Validation clamping (duration, offset, volume, enums), save/load round-trip, corrupt/missing file handling, continue_after_join default |
-| `test_countdown_window.py` | 28 | Phase transitions, join/mute button visibility, close signals, color transitions, multi-meeting rendering, join-closes-window behavior |
+| `test_settings.py` | 33 | Validation clamping (duration, offset, volume, enums), save/load round-trip, corrupt/missing file handling, continue_after_join default |
+| `test_countdown_window.py` | 57 | Phase transitions, join/mute button visibility, close signals, color transitions, multi-meeting rendering, join-closes-window behavior, meeting-anchored tick schedule (offset, audio shift, late and very late ticks), LIVE and auto-join timing |
 | `test_working_hours.py` | 27 | Day/time filtering, combined day+time, settings validation (invalid days, times, dedup) |
 | `test_app.py` | 27 | Menu structure, polling, scheduling, dedup, back-to-back handling (skip/silent/default), mode toggle, one-at-a-time, macOS 27 tray crash workaround |
 | `test_filters.py` | 18 | Full filter matrix (canceled, declined, tentative, all-day, free, video-only, combinations) |
-| `test_audio_sync.py` | 15 | Audio sync math: seek position + delay for all D vs C scenarios including late start |
-| `test_agent_launcher.py` | 15 | JSON building, command assembly, shell escaping, script writing, launch orchestration |
-| `test_about_window.py` | 15 | Dialog rendering, version/copyright display, OK button, update check button, semver comparison, update result states (up to date, new version, error) |
+| `test_audio_sync.py` | 21 | Audio sync math: seek position + delay for all D vs C scenarios including late start; audio start estimation from position steps, lag measurement, seek recomputed at load |
+| `test_sync_diagnostics.py` | 31 | Sync diagnostics: phase folding, beat error, catch-up detection, stall watchdog, debug-only sync.log, window and audio player instrumentation |
+| `test_attendee_links.py` | 11 | Employee directory link templating and email validation |
+| `test_agent_launcher.py` | 18 | JSON building, command assembly, shell escaping, script writing, launch orchestration |
+| `test_about_window.py` | 16 | Dialog rendering, version/copyright display, OK button, update check button, semver comparison, update result states (up to date, new version, error) |
 | `test_notification_state.py` | 9 | Mark/check, persistence across instances, 24h pruning, corrupt file recovery |
-| **Total** | **228** | **~1.5 second runtime** |
+| **Total** | **312** | **~2.5 second runtime** |
 
 The manual checklist below covers everything that the automated tests do not: visual appearance, real audio playback, live EventKit integration, macOS system behavior, and end-to-end workflows.
 
@@ -185,6 +187,9 @@ The manual checklist below covers everything that the automated tests do not: vi
 - [ ] Offset 0ms: visual ticks aligned with real seconds
 - [ ] Positive offset: visual ticks delayed by configured ms
 - [ ] Negative offset: visual ticks advanced by configured ms
+- [ ] Numbers never repeat or skip, including while the Mac is busy (e.g. during a large build)
+- [ ] Number changes stay on the audio beats from the first tick, on consecutive runs without changing the offset
+- [ ] With `--debug`, `~/.config/meetings-countdown-pro/sync.log` ends with a `[sync] summary` line for each countdown; without it, no `sync.log` is written
 
 #### 7.3 Audio Duration Detection
 - [ ] Duration auto-detected when sound file is selected in Settings

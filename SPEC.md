@@ -265,16 +265,18 @@ The goal is for the audio to **end exactly when the countdown reaches zero**.
 
 | Scenario | Behavior |
 |---|---|
-| `D > C` (audio longer than countdown) | Begin audio playback at position `D - C` seconds into the file. The countdown window opens and audio starts simultaneously. |
+| `D > C` (audio longer than countdown) | Begin audio playback at position `D - C` seconds into the file. The countdown window opens and audio starts simultaneously. The seek position is recomputed when the file finishes loading, so load time does not make the audio end late. |
 | `D == C` | Play audio from the beginning. Perfect alignment. |
 | `D < C` (audio shorter than countdown) | Countdown window opens silently. Audio begins playing from the start at `C - D` seconds into the countdown. |
 
 ### 6.3 Clock Offset
 
-- The clock offset `O` delays the first visual tick of the countdown numbers by `O` milliseconds after the countdown window opens.
-- Purpose: Allows the user to align the visual number changes with beats/tones in the audio (e.g., BBC News Countdown has a tone every second).
+- Every visual tick is anchored to the meeting start: number `n` appears at `T − n s + O + A`, where `T` is the meeting start, `O` the clock offset (signed; negative values show each number earlier), and `A` the measured audio lag.
+- `A` is measured from the player's position (not from its state change, which is reported before any audio is produced) during the first ~0.5 s of playback. Lags up to 1 s are followed exactly; larger lags are followed for their sub-second phase only, so the numbers never fall far behind the real meeting time.
+- The displayed number always steps down by exactly one per tick. A tick delayed by a blocked main thread only delays that change; a tick more than a second late jumps to the number that is due.
+- The ACTION! phase starts at 2 on the same timeline, and LIVE appears at 0 on it (when the music ends). Auto-join opens the meeting link at the real meeting start.
+- Purpose: Allows the user to align the visual number changes with beats/tones in the audio (e.g., BBC News Countdown has a tone every second), mainly to cover output-device latency.
 - **Default:** 0 ms.
-- The total real-time duration of the countdown is still `C` seconds; the offset shifts when the visual ticks occur within that window.
 
 ### 6.4 Audio Duration Detection
 
@@ -413,7 +415,7 @@ The "Only meetings with video links" filter is a true event filter — it also a
 | 4 | Countdown Duration | Numeric input (spin box) | 60 seconds | Range: 10–300 seconds. How far before the meeting the countdown window appears. |
 | 5 | Sound File | File picker + Clear button | None | Accepts MP3, WAV, FLAC, AAC files. Shows file name and detected duration when set. |
 | 6 | Sound Duration | Read-only (auto-detected) + manual override | Auto | Detected when sound file is selected. Manual override available. |
-| 7 | Clock Offset | Numeric input (ms) | 0 ms | Milliseconds to delay the visual countdown tick after audio begins. Range: -2000 to +2000 ms. |
+| 7 | Clock Offset | Numeric input (ms) | 0 ms | Milliseconds to shift every visual number change (positive = later, negative = earlier) relative to the audio. Range: -2000 to +2000 ms. |
 | 8 | Internal Email Domain | Text field | Empty | e.g., `example.com`. Used to classify attendees as internal vs. external. If empty, all attendees shown in a single list (no internal/external split). |
 | 8a | Directory URL Template | Text field | Empty | Optional employee-directory URL with `{Email}`, `{Username}`, `{Domain}` substitutions (URL-encoded). When set, internal attendee names in the countdown window become clickable links that open the rendered URL in the user's default browser. Empty = feature disabled (no separate enable toggle). External attendees are never clickable. Malformed emails (no `@`) fall back to a non-clickable label. |
 | 9 | Include Tentative | Toggle | No | Whether to include meetings the user has tentatively accepted. |

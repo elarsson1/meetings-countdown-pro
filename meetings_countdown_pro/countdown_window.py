@@ -50,8 +50,29 @@ from meetings_countdown_pro.audio_player import AudioPlayer
 from meetings_countdown_pro.favicon_cache import FaviconCache
 from meetings_countdown_pro.meeting import Meeting
 from meetings_countdown_pro.settings import Settings
+from meetings_countdown_pro.sync_diagnostics import (
+    StallWatchdog,
+    audio_schedule_error_ms,
+    beat_lag_ms,
+    classify_step,
+    fold_ms,
+    system_power_state,
+)
+from meetings_countdown_pro.sync_diagnostics import log as sync_log
 
 ASSETS = Path(__file__).parent / "assets"
+
+# Measured audio lag up to this size is followed exactly; beyond it only the
+# sub-second phase is followed, so the numbers never fall far behind the
+# real meeting time when audio starts very late.
+MAX_FULL_AUDIO_SHIFT_MS = 1000.0
+
+
+def visual_shift_ms(audio_lag_ms: float) -> float:
+    """How far to move the visual ticks to follow audio that is ``audio_lag_ms`` late."""
+    if abs(audio_lag_ms) <= MAX_FULL_AUDIO_SHIFT_MS:
+        return audio_lag_ms
+    return fold_ms(audio_lag_ms)
 
 # Colors from mockups
 COLOR_BG_START = QColor(15, 15, 26)
@@ -191,8 +212,42 @@ class CountdownWindow(QWidget):
         # State
         self._seconds_remaining = 0
         self._phase = "countdown"  # countdown | action | live
-        self._audio_correction_s = 0.0  # seconds, set by audio pipeline
         self._drag_pos: Optional[QPoint] = None
+
+        # Visual timeline. Every tick time is derived from the meeting start
+        # (on the monotonic clock), the user's clock offset, and the measured
+        # audio lag — never from when the window happened to open.
+        self._target_mono = 0.0
+        self._offset_s = settings.clock_offset / 1000.0
+        self._audio_shift_s = 0.0
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setSingleShot(True)
+        self._tick_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._tick_timer.timeout.connect(self._tick)
+        self._live_timer = QTimer(self)
+        self._live_timer.setSingleShot(True)
+        self._live_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._live_timer.timeout.connect(self._enter_live_phase)
+        self._join_timer = QTimer(self)
+        self._join_timer.setSingleShot(True)
+        self._join_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._join_timer.timeout.connect(self._auto_join)
+        self._audio_start_timer = QTimer(self)
+        self._audio_start_timer.setSingleShot(True)
+        self._audio_start_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._audio_start_timer.timeout.connect(self._audio.play_now)
+        self._next_tick_due: Optional[float] = None
+
+        # Sync diagnostics (observation only)
+        self._sync_ticks = 0
+        self._sync_skips = 0
+        self._sync_max_late_ms = 0.0
+        self._sync_beat_errs: list[float] = []
+        self._sync_summarized = False
+        self._watchdog = StallWatchdog(self)
+
+        # Follow the audio's real start (connected before playback is requested)
+        self._audio.audio_lag_measured.connect(self._on_audio_lag)
 
         # Window setup
         self.setWindowFlags(
@@ -209,9 +264,6 @@ class CountdownWindow(QWidget):
 
         # Connect favicon updates
         self._favicons.favicon_ready.connect(self._on_favicon_ready)
-
-        # Audio correction for tick/beat alignment
-        self._audio.audio_correction_ready.connect(self._on_audio_correction)
 
         # Request favicons for external domains
         for meeting in meetings:
@@ -674,75 +726,131 @@ class CountdownWindow(QWidget):
     # ------------------------------------------------------------------
 
     def _start_countdown(self) -> None:
-        now = datetime.now(timezone.utc)
-        remaining = (self._target_time - now).total_seconds()
-        self._seconds_remaining = max(0, int(math.ceil(remaining)))
-
+        now_mono = time.monotonic()
+        remaining = (self._target_time - datetime.now(timezone.utc)).total_seconds()
+        self._target_mono = now_mono + remaining
+        # Show the number for the current point on the visual timeline, but
+        # never more than the real seconds remaining (a positive offset holds
+        # the first number longer rather than counting up from above it).
+        first = max(0, math.ceil(remaining))
+        self._seconds_remaining = max(0, min(first, math.ceil(self._visual_remaining(now_mono))))
         self._update_display()
 
         # Start audio
         if self._settings.mode == "countdown_music" and self._settings.sound_file:
             duration_override = self._settings.sound_duration_override
             delay = self._audio.start_countdown_playback(
-                remaining, duration_override
+                self._target_mono - time.monotonic(), duration_override,
+                target_mono=self._target_mono,
             )
             if delay > 0:
-                QTimer.singleShot(int(delay * 1000), self._audio.play_now)
+                self._audio_start_timer.start(int(delay * 1000))
 
-        # Tick timer — fires every second with offset
-        # Negative offsets wrap: -500ms → ticks 500ms earlier → 500ms delay from
-        # the previous whole-second boundary, equivalent to 1000 - 500 = 500ms.
-        offset_ms = self._settings.clock_offset % 1000
-        log.debug(
-            "Scheduling tick timer: clock_offset=%dms, effective_offset=%dms",
-            self._settings.clock_offset, offset_ms,
-        )
-        if offset_ms > 0:
-            QTimer.singleShot(offset_ms, self._start_tick_timer)
-        else:
-            self._start_tick_timer()
+        if sync_log.isEnabledFor(logging.DEBUG):
+            self._watchdog.start()
+            sync_log.debug(
+                "[sync] countdown start: meeting=%r remaining=%.3fs shown=%d "
+                "clock_offset=%dms mode=%s %s",
+                self._meetings[0].title, remaining, self._seconds_remaining,
+                self._settings.clock_offset, self._settings.mode, system_power_state(),
+            )
 
-    def _start_tick_timer(self) -> None:
-        self._tick_epoch = time.monotonic()
-        self._tick_count = 0
-        self._tick_timer = QTimer(self)
-        self._tick_timer.setSingleShot(True)
-        self._tick_timer.timeout.connect(self._tick)
-        self._tick_timer.start(1000)
-        log.debug(
-            "Tick timer started: epoch=%.3f, audio_correction=%.1fms",
-            self._tick_epoch, self._audio_correction_s * 1000,
-        )
+        self._schedule_next_tick()
+
+    def _visual_remaining(self, now_mono: float) -> float:
+        """Seconds left on the visual timeline (offset and audio lag applied)."""
+        return self._target_mono + self._offset_s + self._audio_shift_s - now_mono
+
+    def _tick_due(self, number: int) -> float:
+        """Monotonic time at which ``number`` should appear."""
+        return self._target_mono - number + self._offset_s + self._audio_shift_s
+
+    def _schedule_next_tick(self) -> None:
+        if self._phase != "countdown":
+            return
+        if self._seconds_remaining <= 2:
+            self._enter_action_phase()
+            return
+        due = self._tick_due(self._seconds_remaining - 1)
+        self._next_tick_due = due
+        # Round up so the timer never fires before the number is due.
+        self._tick_timer.start(max(0, math.ceil((due - time.monotonic()) * 1000)))
 
     def _tick(self) -> None:
-        now = datetime.now(timezone.utc)
-        remaining = (self._target_time - now).total_seconds()
-        self._seconds_remaining = max(0, int(math.ceil(remaining)))
-
-        # Schedule next tick anchored to the epoch to prevent drift.
-        # audio_correction_s shifts ticks to align with actual audio beats.
-        self._tick_count += 1
-        next_tick_at = (
-            self._tick_epoch + self._tick_count * 1.0 + self._audio_correction_s
-        )
-        delay_ms = max(1, int((next_tick_at - time.monotonic()) * 1000))
-        self._tick_timer.start(delay_ms)
-        log.debug(
-            "Tick #%d: remaining=%ds, next_in=%dms, correction=%.1fms",
-            self._tick_count, self._seconds_remaining, delay_ms,
-            self._audio_correction_s * 1000,
-        )
-
-        if self._seconds_remaining <= 2 and self._phase == "countdown":
-            self._enter_action_phase()
-        else:
+        now = time.monotonic()
+        previous = self._seconds_remaining
+        # Normally the next number down. If this tick ran more than a second
+        # late (the main thread was blocked), catch up to the number that is
+        # due now instead of showing a stale one.
+        due_now = max(0, math.ceil(self._visual_remaining(now)))
+        self._seconds_remaining = max(0, min(previous - 1, due_now))
+        self._log_tick_sync(now, previous)
+        if self._seconds_remaining > 2:
             self._update_display()
+        self._schedule_next_tick()
 
-    def _on_audio_correction(self, correction_ms: int) -> None:
-        self._audio_correction_s = correction_ms / 1000.0
-        log.info(
-            "Audio correction applied: %dms (ticks shifted by %.1fms)",
-            correction_ms, self._audio_correction_s * 1000,
+    def _on_audio_lag(self, lag_ms: float) -> None:
+        """Move the visual timeline to follow the audio's measured start."""
+        shift_ms = visual_shift_ms(lag_ms)
+        self._audio_shift_s = shift_ms / 1000.0
+        log.info("Audio lag %.0fms — visual ticks shifted by %.0fms", lag_ms, shift_ms)
+        if self._phase == "countdown":
+            self._schedule_next_tick()
+        elif self._phase == "action":
+            self._schedule_live()
+
+    def _log_tick_sync(self, now: float, previous: int) -> None:
+        """Record how this tick lined up with its due time and with the audio."""
+        late_ms = (now - self._next_tick_due) * 1000 if self._next_tick_due is not None else 0.0
+        shown = self._seconds_remaining
+        step = classify_step(previous, shown)
+        self._sync_ticks += 1
+        self._sync_max_late_ms = max(self._sync_max_late_ms, late_ms)
+        if step != "ok":
+            self._sync_skips += 1
+            sync_log.warning(
+                "[sync] tick %d -> %d: caught up after running %.0fms late",
+                previous, shown, late_ms,
+            )
+        if not sync_log.isEnabledFor(logging.DEBUG):
+            return
+
+        audio = ""
+        snapshot = self._audio.sync_snapshot()
+        if snapshot is not None:
+            position_ms, duration_ms = snapshot
+            remaining = self._target_mono - now
+            # Residual misalignment after the user's offset: 0 means the tick
+            # landed exactly offset ms after the beat (per the player's clock).
+            beat_err = fold_ms(beat_lag_ms(duration_ms, position_ms) + self._settings.clock_offset)
+            self._sync_beat_errs.append(beat_err)
+            audio = (
+                f" audio_pos={position_ms}ms audio_err="
+                f"{audio_schedule_error_ms(duration_ms, position_ms, remaining):+.0f}ms "
+                f"beat_err={beat_err:+.0f}ms"
+            )
+        sync_log.debug(
+            "[sync] tick %d: late=%+.0fms shift=%.0fms%s",
+            shown, late_ms, self._audio_shift_s * 1000, audio,
+        )
+
+    def _log_sync_summary(self, reason: str) -> None:
+        if self._sync_summarized:
+            return
+        self._sync_summarized = True
+        self._watchdog.stop()
+        if not sync_log.isEnabledFor(logging.DEBUG):
+            return
+        errs = self._sync_beat_errs
+        err_text = "n/a"
+        if errs:
+            err_text = f"mean={sum(errs) / len(errs):+.0f}ms spread={max(errs) - min(errs):.0f}ms"
+        sync_log.debug(
+            "[sync] summary (%s): ticks=%d catch_ups=%d max_late=%.0fms "
+            "stalls=%d max_gap=%.0fms shift=%.0fms beat_err %s",
+            reason, self._sync_ticks, self._sync_skips, self._sync_max_late_ms,
+            self._watchdog.stall_count, self._watchdog.max_gap_ms,
+            self._audio_shift_s * 1000, err_text,
         )
 
     def _update_display(self) -> None:
@@ -772,24 +880,31 @@ class CountdownWindow(QWidget):
         self._action_widget.show()
         self._clapperboard.start_animation()
 
-        # Calculate time remaining until meeting start for LIVE transition
-        now = datetime.now(timezone.utc)
-        remaining_ms = max(0, int((self._target_time - now).total_seconds() * 1000))
-
-        # Schedule auto-join at T=0
+        # Auto-join at the real meeting start
         if (
             self._settings.auto_join
             and not self._is_multi
             and self._meetings[0].video_link
         ):
-            QTimer.singleShot(remaining_ms, lambda: QDesktopServices.openUrl(QUrl(self._meetings[0].video_link)))
+            join_ms = max(0, math.ceil((self._target_mono - time.monotonic()) * 1000))
+            self._join_timer.start(join_ms)
 
-        # Transition to LIVE at T=0 (meeting start)
-        QTimer.singleShot(remaining_ms, self._enter_live_phase)
+        # LIVE at zero on the visual timeline, i.e. when the music ends
+        self._schedule_live()
+
+    def _schedule_live(self) -> None:
+        live_ms = max(0, math.ceil((self._tick_due(0) - time.monotonic()) * 1000))
+        self._live_timer.start(live_ms)
+        sync_log.debug("[sync] LIVE scheduled in %dms", live_ms)
+
+    def _auto_join(self) -> None:
+        QDesktopServices.openUrl(QUrl(self._meetings[0].video_link))
 
     def _enter_live_phase(self) -> None:
         """Transition to LIVE indicator."""
         self._phase = "live"
+        self._live_timer.stop()
+        self._log_sync_summary("live")
         self._action_widget.hide()
         self._live_widget.show()
 
@@ -872,9 +987,10 @@ class CountdownWindow(QWidget):
             super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:
+        self._log_sync_summary("closed")
         self._audio.stop()
-        if hasattr(self, "_tick_timer"):
-            self._tick_timer.stop()
+        for timer in (self._tick_timer, self._live_timer, self._audio_start_timer):
+            timer.stop()
         self.closed.emit()
         super().closeEvent(event)
 

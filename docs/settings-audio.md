@@ -46,7 +46,7 @@ The device list refreshes each time you open the dropdown, so newly connected de
 
 ### Clock Offset
 
-Fine-tunes the alignment between the visual countdown numbers and your audio. The offset delays (or advances, if negative) the first visual tick of the countdown after the window opens.
+Fine-tunes the alignment between the visual countdown numbers and your audio. Each number normally changes exactly on the second before the meeting; the offset shifts every number change later (or earlier, if negative) by that many milliseconds.
 
 - **Range:** -2000 to +2000 milliseconds
 - **Default:** 0 ms
@@ -62,7 +62,7 @@ Fine-tunes the alignment between the visual countdown numbers and your audio. Th
 5. If the numbers tick **after** the beat, decrease the offset (negative values advance the tick).
 6. Repeat until the visual and audio are in sync.
 
-Typical offsets are small — usually between -200 and +200 ms. If you need more than that, your audio file might have an unusual lead-in.
+Typical offsets are small — usually between -200 and +200 ms. The app already measures when your audio really starts playing and moves the numbers to match, so the offset only has to cover your speakers' own delay (Bluetooth headphones are often 150–250 ms) or a track whose beats don't fall exactly on whole seconds before its end. If you need more than that, your audio file might have an unusual lead-in.
 
 ## How Audio Sync Works
 
@@ -75,3 +75,5 @@ The app ensures your audio **ends exactly when the countdown reaches zero**, reg
 | Audio is **shorter** than countdown | Countdown window opens silently. Audio starts playing later so it finishes at zero. |
 
 For example, if your countdown is 60 seconds and your audio file is 89 seconds long, the app starts playing at 29 seconds into the file. The last 60 seconds of your audio play over the full countdown.
+
+**Keeping the numbers on the beat.** The countdown numbers are tied to the meeting's start time, not to when the window opened, so a busy Mac can delay a number change but never repeat or skip one. Loading the audio file takes a moment (longer when your Mac is busy), so the app picks the starting position at the moment the file is ready rather than when it was requested. It then watches the player for the first half-second of playback to see when the audio really started, and shifts the numbers to follow it.

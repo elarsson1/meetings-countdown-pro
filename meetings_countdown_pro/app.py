@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -22,8 +23,10 @@ from meetings_countdown_pro.countdown_window import CountdownWindow
 from meetings_countdown_pro.favicon_cache import FaviconCache
 from meetings_countdown_pro.meeting import Attendee, Meeting
 from meetings_countdown_pro.notification_state import NotificationState
-from meetings_countdown_pro.settings import Settings
+from meetings_countdown_pro.settings import CONFIG_DIR, Settings
 from meetings_countdown_pro.settings_window import SettingsWindow
+from meetings_countdown_pro.sync_diagnostics import log as sync_log
+from meetings_countdown_pro.sync_diagnostics import setup_sync_log
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +94,7 @@ class App:
         self._about_window: Optional[AboutWindow] = None
         self._next_meeting: Optional[Meeting] = None
         self._trigger_timer: Optional[QTimer] = None
+        self._trigger_due: Optional[datetime] = None  # sync diagnostics
 
         # Apply initial audio settings
         self._apply_audio_settings()
@@ -291,7 +295,13 @@ class App:
         self._update_tray_icon()
         log.debug("Polling for upcoming meetings (mode=%s)", self._settings.mode)
 
+        poll_started = time.monotonic()
         meetings = self._calendar.fetch_upcoming(self._settings)
+        poll_ms = (time.monotonic() - poll_started) * 1000
+        sync_log.debug(
+            "[sync] calendar poll: %.0fms on main thread%s",
+            poll_ms, " (during countdown)" if self._countdown_window is not None else "",
+        )
         log.info("Poll: %d meeting(s) found today", len(meetings))
         for m in meetings:
             log.debug("  %s at %s (%d attendees)", m.title, m.start.astimezone().strftime("%H:%M"), len(m.attendees))
@@ -341,6 +351,7 @@ class App:
         if delay_ms <= 0:
             # Late start — trigger immediately with reduced countdown
             log.info("Triggering countdown immediately (late start)")
+            self._trigger_due = None
             self._trigger_countdown(simultaneous)
         else:
             # Schedule trigger
@@ -351,6 +362,7 @@ class App:
             self._trigger_timer.setSingleShot(True)
             self._trigger_timer.timeout.connect(lambda ms=simultaneous: self._trigger_countdown(ms))
             self._trigger_timer.start(delay_ms)
+            self._trigger_due = trigger_time
 
     def _is_within_working_hours(self, when: datetime | None = None) -> bool:
         """Return True if the given time (default: now) is within working hours.
@@ -376,6 +388,16 @@ class App:
         """Open the countdown window for the given meeting(s)."""
         if self._countdown_window:
             return  # A countdown is already in progress — skip
+
+        trigger_started = time.monotonic()
+        if self._trigger_due is not None:
+            sync_log.debug(
+                "[sync] trigger fired: late=%+.0fms vs scheduled trigger time",
+                (datetime.now(timezone.utc) - self._trigger_due).total_seconds() * 1000,
+            )
+        else:
+            sync_log.debug("[sync] trigger fired immediately (late start)")
+        self._trigger_due = None
 
         # Mark all as notified
         for m in meetings:
@@ -420,10 +442,14 @@ class App:
         )
         self._countdown_window.closed.connect(self._on_countdown_closed)
         self._countdown_window.show()
+        sync_log.debug(
+            "[sync] countdown window built and shown in %.0fms",
+            (time.monotonic() - trigger_started) * 1000,
+        )
 
         # Launch AI agent if enabled
         if self._settings.agent_enabled:
-            launch_agent(meetings, self._settings)
+            self._launch_agent_timed(meetings, self._settings)
 
     def _on_countdown_closed(self) -> None:
         self._countdown_window = None
@@ -527,6 +553,9 @@ class App:
         if self._countdown_window:
             return  # A countdown is already in progress — close it first
 
+        sync_log.debug("[sync] test countdown requested: duration=%ds", duration)
+        trigger_started = time.monotonic()
+
         if test_settings.sound_file:
             self._audio.set_sound_file(test_settings.sound_file)
             self._audio.set_volume(test_settings.volume)
@@ -540,10 +569,24 @@ class App:
         )
         self._countdown_window.closed.connect(self._on_countdown_closed)
         self._countdown_window.show()
+        sync_log.debug(
+            "[sync] countdown window built and shown in %.0fms",
+            (time.monotonic() - trigger_started) * 1000,
+        )
 
         # Launch AI agent if enabled (test mode too, for config verification)
         if test_settings.agent_enabled:
-            launch_agent(mock_meetings, test_settings)
+            self._launch_agent_timed(mock_meetings, test_settings)
+
+    @staticmethod
+    def _launch_agent_timed(meetings: list[Meeting], settings: Settings) -> None:
+        """Launch the AI agent, logging how long it blocks the main thread."""
+        started = time.monotonic()
+        launch_agent(meetings, settings)
+        sync_log.debug(
+            "[sync] AI agent launch blocked main thread for %.0fms",
+            (time.monotonic() - started) * 1000,
+        )
 
     # ------------------------------------------------------------------
     # Launch agent
@@ -594,6 +637,10 @@ def main() -> int:
         level=logging.DEBUG if args.debug else logging.INFO,
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     )
+    if args.debug:
+        sync_log_path = setup_sync_log(CONFIG_DIR)
+        if sync_log_path:
+            log.info("Sync diagnostics log: %s", sync_log_path)
 
     qapp = QApplication(sys.argv[:1] + qt_args)
     qapp.setQuitOnLastWindowClosed(False)  # Keep running as menu bar app

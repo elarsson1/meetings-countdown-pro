@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 import logging
+import statistics
 import time
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import QUrl, pyqtSignal, QObject
+from PyQt6.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 
+from meetings_countdown_pro.sync_diagnostics import log as sync_log
+
 log = logging.getLogger(__name__)
+
+# Audio clock measurement: sample position() this often after play() ...
+PROBE_INTERVAL_MS = 10
+# ... until this many playback position updates have been seen ...
+PROBE_MIN_EDGES = 6
+# ... or give up after this long.
+PROBE_TIMEOUT_S = 3.0
+# Position jumps larger than this are seeks, not playback progress.
+MAX_PROGRESS_STEP_MS = 250
 
 
 def compute_audio_sync(
@@ -27,11 +39,38 @@ def compute_audio_sync(
     return 0, countdown_seconds - audio_duration
 
 
+def estimate_play_start(samples: list[tuple[float, float]], seek_ms: float) -> Optional[tuple[float, int]]:
+    """Estimate when the audio at ``seek_ms`` actually started playing.
+
+    ``samples`` are (monotonic_s, position_ms) readings taken every few ms
+    after ``play()``. The player updates its position in steps (~50 ms on the
+    FFmpeg backend), so each step is a moment where the position is known
+    precisely: at the midpoint between the two samples that bracket it, the
+    playhead was at the new value. Each step therefore gives one estimate of
+    the start time (assuming a 1x playback rate); the median of those
+    estimates is returned with the number of steps used.
+
+    Jumps backwards or larger than ``MAX_PROGRESS_STEP_MS`` (the seek being
+    applied) are ignored. Returns None if no playback steps were seen.
+    """
+    estimates = []
+    for (t0, p0), (t1, p1) in zip(samples, samples[1:]):
+        step = p1 - p0
+        if 0 < step <= MAX_PROGRESS_STEP_MS and p1 > seek_ms:
+            t_edge = (t0 + t1) / 2
+            estimates.append(t_edge - (p1 - seek_ms) / 1000.0)
+    if not estimates:
+        return None
+    return statistics.median(estimates), len(estimates)
+
+
 class AudioPlayer(QObject):
     """Manages countdown audio playback with sync to countdown timing."""
 
     duration_detected = pyqtSignal(float)  # seconds
-    audio_correction_ready = pyqtSignal(int)  # correction in ms
+    # How late the audio is versus the meeting-anchored schedule, in ms,
+    # measured from the player's own clock shortly after playback starts.
+    audio_lag_measured = pyqtSignal(float)
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -40,11 +79,22 @@ class AudioPlayer(QObject):
         self._sound_file: str = ""
         self._play_on_load: bool = False
         self._pending_seek: int = 0
-        self._expected_play_time: Optional[float] = None  # monotonic timestamp
+        self._target_mono: Optional[float] = None  # meeting start, monotonic clock
         self._preferred_device_id: str = ""
         self._active_real_device_id: Optional[str] = None  # actual device ID wired up
         self._volume: float = 1.0
         self._muted: bool = False
+
+        # Audio clock measurement
+        self._sync_duration_ms: Optional[float] = None  # duration used for countdown sync
+        self._load_requested_mono: Optional[float] = None
+        self._play_called_mono: Optional[float] = None
+        self._probe_seek_ms: int = 0
+        self._probe_samples: list[tuple[float, float]] = []
+        self._probe_timer = QTimer(self)
+        self._probe_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._probe_timer.setInterval(PROBE_INTERVAL_MS)
+        self._probe_timer.timeout.connect(self._probe_position)
 
         self._player, self._audio_output = self._create_player()
 
@@ -194,6 +244,7 @@ class AudioPlayer(QObject):
         self,
         countdown_seconds: float,
         duration_override: Optional[float] = None,
+        target_mono: Optional[float] = None,
     ) -> float:
         """Start audio synced to countdown. Returns delay before audio should start.
 
@@ -201,7 +252,13 @@ class AudioPlayer(QObject):
         - D > C: seek to D-C, play immediately
         - D == C: play from start
         - D < C: return delay = C-D (caller waits this long before calling play_now)
+
+        ``target_mono`` is the meeting start on the monotonic clock. Pass it
+        when known: a ``countdown_seconds`` computed earlier by the caller is
+        already stale by however long the caller took to get here.
         """
+        if target_mono is not None:
+            countdown_seconds = target_mono - time.monotonic()
         log.debug(
             "start_countdown_playback: file=%s, countdown=%.1fs, override=%s, detected=%s, player_state=%s",
             self._sound_file, countdown_seconds, duration_override, self._detected_duration,
@@ -213,10 +270,20 @@ class AudioPlayer(QObject):
 
         duration = duration_override or self._detected_duration
         seek_ms, delay = compute_audio_sync(duration, countdown_seconds)
+        self._target_mono = (
+            target_mono if target_mono is not None else time.monotonic() + countdown_seconds
+        )
+        self._sync_duration_ms = duration * 1000 if duration else None
+        sync_log.debug(
+            "[sync] audio plan: duration=%s (override=%s detected=%s) countdown=%.3fs "
+            "seek=%dms delay=%.3fs",
+            f"{duration:.3f}s" if duration else "unknown", duration_override,
+            self._detected_duration,
+            countdown_seconds, seek_ms, delay,
+        )
 
         if delay > 0:
             self._pending_seek = 0
-            self._expected_play_time = time.monotonic() + delay
             log.debug("Audio shorter than countdown — delaying %.1fs", delay)
             return delay
 
@@ -225,7 +292,6 @@ class AudioPlayer(QObject):
             log.debug("Audio longer than countdown — seeking to %dms", seek_ms)
         else:
             log.debug("Duration unknown or equal — playing from start")
-        self._expected_play_time = time.monotonic()
         self._ensure_source_and_play()
         return 0.0
 
@@ -241,6 +307,7 @@ class AudioPlayer(QObject):
         # goes to BufferedMedia but produces no audio output.
         log.debug("Reloading source and deferring play until LoadedMedia")
         self._play_on_load = True
+        self._load_requested_mono = time.monotonic()
         self._player.setSource(QUrl())
         self._player.setSource(QUrl.fromLocalFile(self._sound_file))
 
@@ -253,7 +320,10 @@ class AudioPlayer(QObject):
 
     def stop(self) -> None:
         log.debug("stop called: player_state=%s", self._player.playbackState())
+        self._probe_timer.stop()
         self._player.stop()
+        self._sync_duration_ms = None
+        self._target_mono = None
 
     def cleanup(self) -> None:
         """Release all native resources. Call before application exit."""
@@ -270,6 +340,12 @@ class AudioPlayer(QObject):
     @property
     def is_playing(self) -> bool:
         return self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+
+    def sync_snapshot(self) -> Optional[tuple[int, float]]:
+        """(position_ms, sync_duration_ms) while countdown audio plays, else None."""
+        if self._sync_duration_ms is None or not self.is_playing:
+            return None
+        return self._player.position(), self._sync_duration_ms
 
     # ------------------------------------------------------------------
     # Preview (for settings)
@@ -302,30 +378,93 @@ class AudioPlayer(QObject):
             # Deferred play after source load
             if self._play_on_load:
                 self._play_on_load = False
-                if self._pending_seek:
-                    self._player.setPosition(self._pending_seek)
+                seek = self._seek_for_now()
+                if seek:
+                    self._player.setPosition(seek)
+                self._start_probe(seek)
                 self._player.play()
-                log.info("Deferred playback started at position %dms", self._pending_seek)
+                log.info("Deferred playback started at position %dms", seek)
             else:
                 log.debug("LoadedMedia but play_on_load is False — not auto-playing")
         elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             log.debug("Audio playback reached end of media")
 
+    def _seek_for_now(self) -> int:
+        """Seek position that puts the audio on the meeting-anchored schedule now.
+
+        The planned seek was computed when playback was requested; loading
+        the file takes 0.2 s on an idle machine and over a second under load.
+        Recomputing it at load time keeps the audio ending at meeting start
+        instead of starting (and ending) late by the load time. Playback that
+        was planned from the start of the file (audio shorter than or equal
+        to the countdown) keeps starting from 0 so the intro is not cut.
+        """
+        planned = self._pending_seek
+        if not planned or self._target_mono is None or not self._sync_duration_ms:
+            return planned
+        remaining_ms = (self._target_mono - time.monotonic()) * 1000
+        seek = int(max(0.0, min(self._sync_duration_ms - 1, self._sync_duration_ms - remaining_ms)))
+        sync_log.debug("[sync] seek recomputed at load: planned=%dms now=%dms", planned, seek)
+        return seek
+
     def _on_playback_state(self, state: QMediaPlayer.PlaybackState) -> None:
-        if (
-            state == QMediaPlayer.PlaybackState.PlayingState
-            and self._expected_play_time is not None
-        ):
-            actual = time.monotonic()
-            delta_ms = (actual - self._expected_play_time) * 1000
-            correction_ms = int(delta_ms) % 1000
-            log.info(
-                "Audio playback started: expected=%.3f, actual=%.3f, "
-                "delta=%.1fms, correction=%dms",
-                self._expected_play_time, actual, delta_ms, correction_ms,
+        if state == QMediaPlayer.PlaybackState.PlayingState and self._play_called_mono is not None:
+            sync_log.debug(
+                "[sync] PlayingState %.1fms after play() on %s",
+                (time.monotonic() - self._play_called_mono) * 1000,
+                self._audio_output.device().description(),
             )
-            self._expected_play_time = None
-            self.audio_correction_ready.emit(correction_ms)
+
+    # ------------------------------------------------------------------
+    # Audio clock measurement
+    # ------------------------------------------------------------------
+
+    def _start_probe(self, seek_ms: int) -> None:
+        """Sample position() after play() to find when the audio really started.
+
+        PlayingState is reported synchronously from play(), before any audio
+        is produced, so it cannot tell when playback really begins. The
+        player's position can.
+        """
+        now = time.monotonic()
+        self._play_called_mono = now
+        self._probe_seek_ms = seek_ms
+        self._probe_samples = [(now, float(self._player.position()))]
+        if self._load_requested_mono is not None:
+            sync_log.debug(
+                "[sync] play() called: seek=%dms load_time=%.0fms",
+                seek_ms, (now - self._load_requested_mono) * 1000,
+            )
+        if self._target_mono is not None and self._sync_duration_ms:
+            self._probe_timer.start()
+
+    def _probe_position(self) -> None:
+        now = time.monotonic()
+        self._probe_samples.append((now, float(self._player.position())))
+        estimate = estimate_play_start(self._probe_samples, self._probe_seek_ms)
+        if estimate is not None and estimate[1] >= PROBE_MIN_EDGES:
+            self._finish_probe(estimate)
+        elif self._play_called_mono is not None and now - self._play_called_mono >= PROBE_TIMEOUT_S:
+            self._finish_probe(estimate)
+
+    def _finish_probe(self, estimate: Optional[tuple[float, int]]) -> None:
+        self._probe_timer.stop()
+        if estimate is None or self._target_mono is None or not self._sync_duration_ms:
+            sync_log.warning(
+                "[sync] audio clock: position never advanced after play() — "
+                "visual ticks stay on the meeting clock"
+            )
+            return
+        started_at, edges = estimate
+        # When the seek position should have been playing for the audio to end
+        # exactly at meeting start:
+        scheduled_at = self._target_mono - (self._sync_duration_ms - self._probe_seek_ms) / 1000.0
+        lag_ms = (started_at - scheduled_at) * 1000
+        log.info(
+            "Audio clock: playback started %.0fms after play(), %.0fms behind schedule (%d samples)",
+            (started_at - self._play_called_mono) * 1000, lag_ms, edges,
+        )
+        self.audio_lag_measured.emit(lag_ms)
 
     def _on_error(self, error: QMediaPlayer.Error, message: str) -> None:
         log.warning("Audio player error: %s — %s", error, message)

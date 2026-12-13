@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -10,7 +12,7 @@ from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QPushButton
 
-from meetings_countdown_pro.countdown_window import CountdownWindow
+from meetings_countdown_pro.countdown_window import CountdownWindow, visual_shift_ms
 from meetings_countdown_pro.meeting import Attendee, Meeting
 from meetings_countdown_pro.settings import Settings
 
@@ -21,18 +23,23 @@ from meetings_countdown_pro.settings import Settings
 
 class StubAudioPlayer(QObject):
     duration_detected = pyqtSignal(float)
-    audio_correction_ready = pyqtSignal(int)
+    audio_lag_measured = pyqtSignal(float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._muted = False
         self.stopped = False
+        self.snapshot = None  # (position_ms, duration_ms) or None
 
     def start_countdown_playback(self, *a, **kw):
         return 0.0
 
     def play_now(self):
         pass
+
+    def sync_snapshot(self):
+        return self.snapshot
+
 
     def stop(self):
         self.stopped = True
@@ -305,24 +312,154 @@ class TestCountdownDisplay:
 
 
 # ===================================================================
-# Audio correction
+# Meeting-anchored tick schedule
 # ===================================================================
 
-class TestAudioCorrection:
-    def test_correction_defaults_to_zero(self, qtbot):
+def _pin_timeline(win, remaining=20.4, shown=None):
+    """Put the window's visual timeline at a known point (no wall-clock races)."""
+    win._target_mono = time.monotonic() + remaining
+    win._seconds_remaining = math.ceil(remaining) if shown is None else shown
+
+
+class TestTickSchedule:
+    def test_next_tick_due_on_meeting_second_boundary(self, qtbot):
         win, _ = _make_window(qtbot, [_meeting()])
-        assert win._audio_correction_s == 0.0
+        _pin_timeline(win, 20.4, shown=21)
+        win._schedule_next_tick()
+        # "20" appears exactly 20s before meeting start
+        assert win._next_tick_due == pytest.approx(win._target_mono - 20)
 
-    def test_correction_applied_from_signal(self, qtbot):
-        win, audio = _make_window(qtbot, [_meeting()])
-        audio.audio_correction_ready.emit(150)
-        assert win._audio_correction_s == pytest.approx(0.150)
+    def test_positive_offset_delays_ticks(self, qtbot):
+        win, _ = _make_window(qtbot, [_meeting()], clock_offset=250)
+        _pin_timeline(win, 20.4, shown=21)
+        win._schedule_next_tick()
+        assert win._next_tick_due == pytest.approx(win._target_mono - 20 + 0.25)
 
-    def test_correction_mod_1000(self, qtbot):
-        """Correction from AudioPlayer is already mod 1000, verify it's stored as-is."""
+    def test_negative_offset_advances_ticks(self, qtbot):
+        """-300ms shows each number 300ms early (not 700ms late, as modulo did)."""
+        win, _ = _make_window(qtbot, [_meeting()], clock_offset=-300)
+        _pin_timeline(win, 20.4, shown=21)
+        win._schedule_next_tick()
+        assert win._next_tick_due == pytest.approx(win._target_mono - 20 - 0.3)
+
+    def test_audio_shift_moves_ticks(self, qtbot):
+        win, _ = _make_window(qtbot, [_meeting()])
+        _pin_timeline(win, 20.4, shown=21)
+        win._audio_shift_s = 0.180
+        win._schedule_next_tick()
+        assert win._next_tick_due == pytest.approx(win._target_mono - 20 + 0.18)
+
+    def test_tick_counts_down_by_one(self, qtbot):
+        win, _ = _make_window(qtbot, [_meeting()])
+        _pin_timeline(win, 20.0, shown=21)
+        win._tick()
+        assert win._seconds_remaining == 20
+        assert win._countdown_label.text() == "20"
+
+    def test_early_or_on_time_tick_never_repeats(self, qtbot):
+        """A tick that fires a hair early still advances exactly one number."""
+        win, _ = _make_window(qtbot, [_meeting()])
+        _pin_timeline(win, 20.002, shown=21)  # 2ms before "20" is due
+        win._tick()
+        assert win._seconds_remaining == 20
+
+    def test_late_tick_does_not_skip(self, qtbot):
+        """Up to a second late only delays the change; no number is skipped."""
+        win, _ = _make_window(qtbot, [_meeting()])
+        _pin_timeline(win, 19.1, shown=21)  # "20" was due 900ms ago
+        win._tick()
+        assert win._seconds_remaining == 20
+
+    def test_very_late_tick_catches_up(self, qtbot):
+        win, _ = _make_window(qtbot, [_meeting()])
+        _pin_timeline(win, 17.5, shown=21)  # blocked for 2.5s
+        win._tick()
+        assert win._seconds_remaining == 18
+        assert win._sync_skips == 1
+
+    def test_consecutive_ticks_each_one_second_apart(self, qtbot):
+        win, _ = _make_window(qtbot, [_meeting()])
+        _pin_timeline(win, 20.0, shown=21)
+        win._tick()
+        first_due = win._next_tick_due
+        win._tick()
+        assert win._next_tick_due - first_due == pytest.approx(1.0)
+
+    def test_enters_action_at_two(self, qtbot):
+        win, _ = _make_window(qtbot, [_meeting()])
+        _pin_timeline(win, 2.0, shown=3)
+        win._tick()
+        assert win._phase == "action"
+
+    def test_initial_number_clamped_with_positive_offset(self, qtbot):
+        start = datetime.now(timezone.utc) + timedelta(seconds=20.4)
+        win, _ = _make_window(qtbot, [_meeting(start=start)], clock_offset=2000)
+        assert win._seconds_remaining == 21
+
+    def test_initial_number_with_negative_offset(self, qtbot):
+        start = datetime.now(timezone.utc) + timedelta(seconds=20.4)
+        win, _ = _make_window(qtbot, [_meeting(start=start)], clock_offset=-600)
+        assert win._seconds_remaining == 20
+
+
+class TestLiveAndJoinTiming:
+    def test_live_scheduled_at_visual_zero(self, qtbot):
+        win, _ = _make_window(qtbot, [_meeting()], clock_offset=400)
+        _pin_timeline(win, 2.0, shown=3)
+        win._enter_action_phase()
+        remaining = win._live_timer.remainingTime()
+        assert 2300 <= remaining <= 2400
+
+    def test_auto_join_at_real_meeting_start(self, qtbot):
+        win, _ = _make_window(qtbot, [_meeting(video_link="https://zoom.us/j/1")],
+                              clock_offset=400, auto_join=True)
+        _pin_timeline(win, 2.0, shown=3)
+        win._enter_action_phase()
+        assert 1900 <= win._join_timer.remainingTime() <= 2000
+
+    def test_lag_during_action_reschedules_live(self, qtbot):
         win, audio = _make_window(qtbot, [_meeting()])
-        audio.audio_correction_ready.emit(750)
-        assert win._audio_correction_s == pytest.approx(0.750)
+        _pin_timeline(win, 2.0, shown=3)
+        win._enter_action_phase()
+        audio.audio_lag_measured.emit(500.0)
+        assert 2400 <= win._live_timer.remainingTime() <= 2500
+
+    def test_close_stops_live_timer(self, qtbot):
+        win, _ = _make_window(qtbot, [_meeting()])
+        _pin_timeline(win, 2.0, shown=3)
+        win._enter_action_phase()
+        win.close()
+        assert not win._live_timer.isActive()
+
+
+# ===================================================================
+# Audio lag
+# ===================================================================
+
+class TestAudioLag:
+    def test_shift_defaults_to_zero(self, qtbot):
+        win, _ = _make_window(qtbot, [_meeting()])
+        assert win._audio_shift_s == 0.0
+
+    def test_lag_applied_from_signal(self, qtbot):
+        win, audio = _make_window(qtbot, [_meeting()])
+        audio.audio_lag_measured.emit(312.0)
+        assert win._audio_shift_s == pytest.approx(0.312)
+
+    def test_lag_reschedules_pending_tick(self, qtbot):
+        win, audio = _make_window(qtbot, [_meeting()])
+        _pin_timeline(win, 20.4, shown=21)
+        win._schedule_next_tick()
+        before = win._next_tick_due
+        audio.audio_lag_measured.emit(250.0)
+        assert win._next_tick_due - before == pytest.approx(0.25)
+
+    @pytest.mark.parametrize("lag,shift", [
+        (0, 0), (180, 180), (-120, -120), (1000, 1000), (-1000, -1000),
+        (1300, 300), (1800, -200), (7600, -400),
+    ])
+    def test_visual_shift_policy(self, lag, shift):
+        assert visual_shift_ms(lag) == pytest.approx(shift)
 
 
 # ===================================================================
