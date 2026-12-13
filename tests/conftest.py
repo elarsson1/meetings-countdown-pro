@@ -49,6 +49,8 @@ def config_dir(tmp_path, monkeypatch):
     monkeypatch.setattr("meetings_countdown_pro.settings.SETTINGS_FILE", tmp_path / "settings.json")
     monkeypatch.setattr("meetings_countdown_pro.notification_state.CONFIG_DIR", tmp_path)
     monkeypatch.setattr("meetings_countdown_pro.notification_state.NOTIFIED_FILE", tmp_path / "notified.json")
+    monkeypatch.setattr("meetings_countdown_pro.rex_launcher.CONFIG_DIR", tmp_path)
+    monkeypatch.setattr("meetings_countdown_pro.rex_launcher.TRACKED_TABS_FILE", tmp_path / "rex-tabs.json")
     return tmp_path
 
 

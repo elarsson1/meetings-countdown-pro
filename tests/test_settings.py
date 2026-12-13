@@ -48,6 +48,10 @@ class TestValidate:
         ("agent_terminal", "invalid", "terminal"),
         ("agent_terminal", "iterm2", "iterm2"),
         ("agent_terminal", "ghostty", "ghostty"),
+        ("agent_terminal", "rex", "rex"),
+        ("agent_rex_session", "", "meeting-prep"),
+        ("agent_rex_session", "   ", "meeting-prep"),
+        ("agent_rex_session", "Prep", "Prep"),
     ])
     def test_enum_clamping(self, field, input_val, expected):
         s = Settings(**{field: input_val})
@@ -80,6 +84,9 @@ class TestPersistence:
             clock_offset=-500,
             agent_enabled=True,
             agent_terminal="iterm2",
+            agent_rex_session="Prep",
+            agent_rex_focus=False,
+            agent_rex_close_old_tabs=True,
             continue_after_join=True,
             selected_calendars={"iCloud": ["Work", "Personal"]},
         )
@@ -94,6 +101,9 @@ class TestPersistence:
         assert loaded.clock_offset == -500
         assert loaded.agent_enabled is True
         assert loaded.agent_terminal == "iterm2"
+        assert loaded.agent_rex_session == "Prep"
+        assert loaded.agent_rex_focus is False
+        assert loaded.agent_rex_close_old_tabs is True
         assert loaded.continue_after_join is True
         assert loaded.selected_calendars == {"iCloud": ["Work", "Personal"]}
 
@@ -123,3 +133,12 @@ class TestPersistence:
     def test_continue_after_join_defaults_false(self):
         s = Settings()
         assert s.continue_after_join is False
+
+
+class TestRexDefaults:
+    def test_defaults(self):
+        s = Settings()
+        assert s.agent_rex_session == "meeting-prep"
+        assert s.agent_rex_focus is True
+        assert s.agent_rex_close_old_tabs is False
+        assert s.agent_rex_cli_path == ""

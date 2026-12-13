@@ -11,6 +11,7 @@ import subprocess
 import time
 
 from meetings_countdown_pro.meeting import Meeting
+from meetings_countdown_pro.rex_launcher import launch_in_rex
 from meetings_countdown_pro.settings import CONFIG_DIR, Settings
 
 log = logging.getLogger(__name__)
@@ -157,4 +158,8 @@ def launch_agent(meetings: list[Meeting], settings: Settings) -> None:
         settings.agent_terminal, settings.agent_working_dir, len(meetings),
     )
     command = build_command(meetings, settings)
+    if settings.agent_terminal == "rex":
+        # Rex is driven through its CLI on a worker thread (see rex_launcher).
+        launch_in_rex(command, meetings, settings)
+        return
     launch_in_terminal(command, settings.agent_working_dir, settings.agent_terminal)

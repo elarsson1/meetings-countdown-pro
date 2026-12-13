@@ -290,7 +290,7 @@ When the user selects a sound file in settings:
 
 ### 7.1 Overview
 
-When a countdown triggers and AI Integration is enabled, the app launches a user-configured command (typically an AI coding agent like Claude Code or Kiro) in a new terminal window. The command receives meeting context via a prompt template, enabling AI-assisted meeting prep or any custom automation.
+When a countdown triggers and AI Integration is enabled, the app launches a user-configured command (typically an AI coding agent like Claude Code or Kiro) in a new terminal window, or, with Rex, in a new tab of a dedicated meeting-prep session. The command receives meeting context via a prompt template, enabling AI-assisted meeting prep or any custom automation.
 
 Despite the "AI" branding, the feature is terminal-command-generic — users can hook it up to a shell script, a different agent, or anything that runs in a terminal.
 
@@ -298,8 +298,8 @@ Despite the "AI" branding, the feature is terminal-command-generic — users can
 
 1. The app substitutes meeting data into the configured prompt template as a JSON structure.
 2. The assembled prompt is shell-escaped and inserted into the command template.
-3. The full command is written to a temporary launch script (`~/.config/meetings-countdown-pro/agent-launch.sh`).
-4. The configured terminal application is opened via AppleScript and executes the launch script.
+3. The full command is written to a temporary launch script (`~/.config/meetings-countdown-pro/agent-launch.sh`). Rex is the exception: it receives the command directly (Section 7.6.1).
+4. The configured terminal application is opened via AppleScript and executes the launch script. Rex is different: its session and tab are created through the `rex` CLI, and AppleScript is used only to bring Rex to the front (Section 7.6.1).
 5. The terminal window appears alongside the countdown window. The user can interact with the agent session after the initial prompt is processed.
 
 The agent session persists after the countdown ends — it is a normal interactive terminal session. The app does not track or manage the terminal process.
@@ -311,7 +311,10 @@ Configuration is in the **AI Integration** tab of the Settings window:
 | # | Setting | Type | Default | Description |
 |---|---|---|---|---|
 | 15 | Enable AI Integration | Checkbox | Off | Master toggle. Also controllable from the menu bar. |
-| 16 | Terminal Application | Dropdown | Terminal.app | "Terminal.app", "iTerm2", or "Ghostty" (1.3+). All use AppleScript for window creation. |
+| 16 | Terminal Application | Dropdown | Terminal.app | "Terminal.app", "iTerm2", "Ghostty" (1.3+), or "Rex". The first three use AppleScript for window creation; Rex uses its CLI to create the tab and AppleScript to bring it to the front (Section 7.6.1). |
+| 16a | Rex Session | Text field (Rex only) | `meeting-prep` | Label of the Rex session that holds the prep tabs. Lowercase and hyphenated, following Rex's naming convention, so it is easy to target from the CLI (`rex -s meeting-prep …`). Matched without regard to case; created if missing. The app remembers the session by ID and renames it back if an agent renames it. Blank resets to the default. |
+| 16b | Bring Rex to the Front | Checkbox (Rex only) | On | Bring Rex to the front showing the new tab. Off: the tab is created in the background and Rex is not launched or raised. |
+| 16c | Close Earlier Prep Tabs | Checkbox (Rex only) | Off | When a new prep tab opens, close the prep tabs this app opened on earlier days. Never touches tabs the app didn't create. |
 | 17 | Working Directory | Directory picker + text field | `~` | The directory the agent starts in (e.g., where meeting notes are organized). |
 | 18 | Command Template | Text field | `claude {Prompt}` | Shell command to execute. `{Prompt}` is replaced with the shell-escaped prompt. Users should **not** add quotes around `{Prompt}`. |
 | 19 | Prompt Template | Multi-line text area | `Please help me prep for this meeting: {MeetingData}` | The prompt text. `{MeetingData}` is replaced with a JSON object containing meeting context. |
@@ -363,13 +366,33 @@ The assembled command is written to a launch script and executed via AppleScript
 
 The `-l` flag ensures zsh runs as a login shell, sourcing the user's profile so tools like `claude` are in PATH.
 
+#### 7.6.1 Rex
+
+[Rex](https://www.superlogical.com/rex) is a terminal with a built-in multiplexer: a server keeps **sessions** (projects) of **windows** (tabs) of **blocks** (panes) running whether or not the app is open, and the `rex` CLI drives it. Rex requires macOS 15.
+
+When Rex is the terminal, the app opens the agent in a new tab of a dedicated prep session instead of a new window. The whole flow runs on a background thread, so it never delays the countdown:
+
+1. **Find the CLI.** `rex` is only on PATH inside terminals Rex opens, so the app tries, in order: the `agent_rex_cli_path` override (settings.json only), the server's own copy (`~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`), the copy inside `Rex.app` in `/Applications` or `~/Applications`, then PATH. If none is found, the launch is logged and skipped. The `REX_BLOCK`, `REX_SESSION`, `REX_SERVER` and `REX_CLIENT` variables are removed from the CLI's environment, so running the app from a Rex terminal doesn't redirect it to that terminal's session.
+2. **Close earlier tabs** (only if setting 16c is on): every tab in `rex-tabs.json` dated before today is closed with `rex window close`. A tab that is already gone (exit 3) is forgotten; any other failure keeps it for next time.
+3. **Find the session:** `rex ls --json`. The session the app created or used last is matched by ID first, as long as setting 16a still has the same name, so it is found even after an agent renames it (Claude Code's Rex skill renames sessions after the work in them). Otherwise the first session whose label matches setting 16a, ignoring case. If the chosen session's label no longer matches, the app renames it back with `rex session rename` (a failure is logged and the tab still opens).
+4. **Open the tab.** If there is no such session: `rex new "<session>" --window "<tab>" --cwd <dir> --interactive --json -- /bin/zsh -c "cd <dir> && <command>"`, so the agent is the session's first tab. Otherwise: `rex window new --session <id> "<tab>" --cwd <dir> --interactive --json [--focus=false] -- …`. `--interactive` makes Rex read `~/.zshrc` as well as the login profile, so the agent CLI is found even when its PATH entry lives there. The `cd` makes a missing working directory fail visibly in the tab rather than silently starting in `~`.
+5. **Record** the prep session (ID and configured name) and the tab (session ID, window ID, date) in `~/.config/meetings-countdown-pro/rex-tabs.json`, keeping the last 200 tabs.
+6. **Bring Rex to the front** (only if setting 16b is on), in two steps:
+   - Rex's AppleScript `show` command launches Rex if needed, brings it to the front and shows the session. This needs the macOS Automation permission for Rex (asked once). The script waits up to 10 seconds for a cold-started Rex to list the session.
+   - The app action `session.select` with the new tab's window ID switches Rex to the tab: `rex -C <client> do session.select session_id=<id> window_id=<id>`. The client is the Rex app connected from this Mac (kind `app` over the local Unix socket; the app waits up to 3 seconds for it after a cold start). This step is needed because the Rex app keeps its own selected tab per session and doesn't follow the server's active tab once the session has been viewed. Rex only accepts app actions from the CLI when its **Remote Control** setting (Rex Settings › General) is on. If it's off, or the action fails, the app logs a warning with that hint, and Rex shows the session on whichever tab it last showed there.
+
+**Tab name:** the first meeting's local start time and title, e.g. `2:00 PM Q1 Pipeline Review`, at most 40 characters (longer titles end in `…`), with ` +N` for N other simultaneous meetings.
+
+**When the agent exits** the tab closes, as with the other terminals. Rex keeps prep tabs across app and server restarts, and resumes Claude Code in place.
+
+Launches are serialized with a lock, so two countdowns close together can't both create the session.
 ### 7.7 Test Mode
 
 The "Test Countdown" button in Settings also triggers the AI Integration launch (if enabled), using mock meeting data. This allows users to verify their configuration without waiting for a real meeting.
 
 ### 7.8 Simultaneous Meetings
 
-All simultaneous meetings are included in the `meetings` JSON array. Only one agent session is launched — not one per meeting.
+All simultaneous meetings are included in the `meetings` JSON array. Only one agent session is launched — not one per meeting. With Rex, that one tab is named after the first meeting with a ` +N` suffix.
 
 ---
 
@@ -401,7 +424,7 @@ A macOS System Preferences-style window with a centered icon toolbar at the top.
 | Calendars | Calendar Accounts tree · Meeting Filters (Only meetings with video links, Include Tentative, Include Free, Include All-Day) |
 | Attendees | Internal Email Domain · Directory URL Template |
 | Audio | Sound File · Duration Override · Volume · Output Device · Clock Offset |
-| AI Integration | Enable · Terminal · Working Directory · Command Template · Prompt Template |
+| AI Integration | Enable · Terminal · Rex options (Session, Bring Rex to the Front, Close Earlier Prep Tabs — shown only when Rex is selected) · Working Directory · Command Template · Prompt Template |
 
 The "Only meetings with video links" filter is a true event filter — it also affects which meeting is shown as the "Next Meeting" in the menu bar.
 
@@ -533,6 +556,10 @@ When the countdown for Meeting B would fire while Meeting A is still in progress
 | App crash recovery | On relaunch, check `notified.json` — don't re-fire countdowns for already-notified meetings. |
 | AI Integration terminal launch fails | Log warning; countdown proceeds normally without agent. |
 | AI Integration command not found (e.g., `claude` not in PATH) | Terminal session shows shell error; app is unaffected. |
+| Rex selected but not installed | Settings shows "Rex was not found" under the Rex options. At launch: log warning, no agent. |
+| Rex server unreachable or a `rex` command fails | Log warning; countdown proceeds normally without agent. |
+| Rex can't be brought to the front (e.g., Automation permission denied) | Log warning; the prep tab is still created. |
+| Rex can't switch to the new tab (Remote Control off, or the app isn't connected) | Log warning suggesting Remote Control; Rex shows the prep session on its previously selected tab. |
 | Update check fails (offline, API error) | Error message shown inline in the About dialog. Button re-enables for retry. App functionality is unaffected. |
 
 ---
@@ -579,6 +606,7 @@ meetings-countdown-pro/
 │   ├── favicon_cache.py       # Async favicon fetching + caching
 │   ├── notification_state.py  # notified.json management
 │   ├── agent_launcher.py     # AI Integration: command assembly + terminal launch
+│   ├── rex_launcher.py       # AI Integration: Rex session/tab launch via the rex CLI
 │   └── assets/                # SVG icons, placeholder images
 │       ├── icon.svg
 │       ├── menubar_icon.svg
@@ -661,8 +689,9 @@ The following are explicitly **not** in the initial version:
 | 12 | Python version | Python 3.14+ from python.org framework installer recommended, and required for release builds (system Python 3.9 is EOL and incompatible with pyobjc; Homebrew Python targets the host macOS) |
 | 13 | Packaging tool | PyInstaller (over py2app) — better maintained, handles PyQt6 and code signing well |
 | 14 | AI Integration data format | Single `{MeetingData}` JSON variable — avoids many template variables, handles simultaneous meetings cleanly |
-| 15 | AI Integration terminal support | Terminal.app, iTerm2, and Ghostty 1.3+ (all via AppleScript). No auto-detection of installed terminals. |
-| 16 | AI Integration command passing | Temp launch script (`agent-launch.sh`) executed via `zsh -l` — avoids AppleScript escaping issues with long JSON payloads |
+| 15 | AI Integration terminal support | Terminal.app, iTerm2, and Ghostty 1.3+ (all via AppleScript), and Rex (via its CLI, plus AppleScript `show` to bring it to the front and the app's `session.select` action to pick the tab). No auto-detection of installed terminals, except that Settings reports when Rex can't be found. |
+| 16 | AI Integration command passing | Temp launch script (`agent-launch.sh`) executed via `zsh -l` — avoids AppleScript escaping issues with long JSON payloads. Rex receives the command as an argument list instead, which has no escaping problem. |
+| 18 | Rex placement | One dedicated prep session (default "meeting-prep"), one new tab per countdown named "<start time> <title>". No reuse of earlier tabs; cleanup of earlier days' tabs is optional and off by default. Focus is on by default. |
 | 17 | AI Integration command template | Flexible user-defined template (not an agent picker) — supports Claude Code, Kiro, shell scripts, or any terminal command |
 
 ---

@@ -53,10 +53,16 @@ class Settings:
 
     # AI Agent integration
     agent_enabled: bool = False
-    agent_terminal: str = "terminal"  # terminal | iterm2 | ghostty
+    agent_terminal: str = "terminal"  # terminal | iterm2 | ghostty | rex
     agent_working_dir: str = "~"
     agent_command_template: str = "claude {Prompt}"
     agent_prompt_template: str = "Please help me prep for this meeting: {MeetingData}"
+
+    # Rex (used when agent_terminal == "rex")
+    agent_rex_session: str = "meeting-prep"  # label of the prep session
+    agent_rex_focus: bool = True  # bring Rex to the front on the new tab
+    agent_rex_close_old_tabs: bool = False  # close prep tabs from earlier days
+    agent_rex_cli_path: str = ""  # override for the rex CLI; no UI
 
     # Runtime mode (not persisted via settings window, controlled from menu bar)
     mode: str = "countdown_music"  # countdown_music | silent | off
@@ -92,8 +98,10 @@ class Settings:
             self.back_to_back = "default"
         if self.mode not in ("countdown_music", "silent", "off"):
             self.mode = "countdown_music"
-        if self.agent_terminal not in ("terminal", "iterm2", "ghostty"):
+        if self.agent_terminal not in ("terminal", "iterm2", "ghostty", "rex"):
             self.agent_terminal = "terminal"
+        if not self.agent_rex_session.strip():
+            self.agent_rex_session = "meeting-prep"
         # Working hours: clamp days to valid weekday ints
         self.working_hours_days = sorted(
             set(d for d in self.working_hours_days if isinstance(d, int) and 0 <= d <= 6)

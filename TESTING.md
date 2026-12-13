@@ -6,7 +6,7 @@ Testing plan covering all functionality defined in SPEC.md v1.0.
 
 ## Automated Tests
 
-315 automated tests cover business logic, filter logic, audio sync math, tick/audio sync diagnostics, countdown window state, the App controller, and the About dialog. Run them with:
+389 automated tests cover business logic, filter logic, audio sync math, tick/audio sync diagnostics, countdown window state, the App controller, the About dialog, the Rex launcher, and the Rex options in Settings. Run them with:
 
 ```bash
 source venv/bin/activate
@@ -17,7 +17,7 @@ pytest -v
 | Test file | Tests | What it covers |
 |-----------|-------|----------------|
 | `test_meeting.py` | 44 | Attendee parsing, video link regex (Zoom/Meet/Teams), classify attendees, summary, JSON serialization, notification key |
-| `test_settings.py` | 33 | Validation clamping (duration, offset, volume, enums), save/load round-trip, corrupt/missing file handling, continue_after_join default |
+| `test_settings.py` | 38 | Validation clamping (duration, offset, volume, enums, Rex session name), save/load round-trip, corrupt/missing file handling, continue_after_join and Rex defaults |
 | `test_countdown_window.py` | 57 | Phase transitions, join/mute button visibility, close signals, color transitions, multi-meeting rendering, join-closes-window behavior, meeting-anchored tick schedule (offset, audio shift, late and very late ticks), LIVE and auto-join timing |
 | `test_working_hours.py` | 30 | Day/time filtering, combined day+time, settings validation (invalid days, times, dedup), DST-independent test dates |
 | `test_app.py` | 27 | Menu structure, polling, scheduling, dedup, back-to-back handling (skip/silent/default), mode toggle, one-at-a-time, macOS 27 tray crash workaround |
@@ -26,9 +26,11 @@ pytest -v
 | `test_sync_diagnostics.py` | 31 | Sync diagnostics: phase folding, beat error, catch-up detection, stall watchdog, debug-only sync.log, window and audio player instrumentation |
 | `test_attendee_links.py` | 11 | Employee directory link templating and email validation |
 | `test_agent_launcher.py` | 18 | JSON building, command assembly, shell escaping, script writing, launch orchestration |
+| `test_rex_launcher.py` | 60 | Rex tab names, `rex` command lines, AppleScript `show`, selecting the new tab through the local Rex app (`session.select`), CLI discovery and environment, session lookup by remembered ID and by name, renaming a renamed session back, create-vs-add-tab flow, focus on/off, failure containment, earlier-day tab cleanup and tracking, dispatch to a background thread |
+| `test_settings_window.py` | 9 | Rex options on the AI Integration tab: visibility per terminal, load/save, "not found" status, window grows to fit them |
 | `test_about_window.py` | 16 | Dialog rendering, version/copyright display, OK button, update check button, semver comparison, update result states (up to date, new version, error) |
 | `test_notification_state.py` | 9 | Mark/check, persistence across instances, 24h pruning, corrupt file recovery |
-| **Total** | **315** | **~2.5 second runtime** |
+| **Total** | **389** | **~3 second runtime** |
 
 The manual checklist below covers everything that the automated tests do not: visual appearance, real audio playback, live EventKit integration, macOS system behavior, and end-to-end workflows.
 
@@ -318,6 +320,9 @@ The manual checklist below covers everything that the automated tests do not: vi
 - [ ] Browse button opens directory picker, selected path populates the field
 - [ ] Command Template text field (default: `claude {Prompt}`)
 - [ ] Prompt Template multi-line text area (default: `Please help me prep for this meeting: {MeetingData}`)
+- [ ] Terminal dropdown lists Terminal.app, iTerm2, Ghostty, Rex
+- [ ] Rex group (Session, Bring Rex to the front, Close prep tabs from earlier days) appears only when Rex is selected, and fits without clipping
+- [ ] Rex installed: status line explains the session; Rex not installed (or renamed away): orange "Rex was not found" line
 - [ ] All AI Integration settings persist across app restarts
 
 #### 12.3 Agent Launch — Real Countdown
@@ -337,6 +342,27 @@ The manual checklist below covers everything that the automated tests do not: vi
 #### 12.5 Error Handling
 - [ ] Terminal launch failure (e.g., iTerm2 not installed): logged as warning, countdown proceeds normally
 - [ ] Working directory does not exist: shell reports error in terminal, app unaffected
+
+#### 12.6 Rex
+Use Test Countdown with Rex selected and a command template of `claude {Prompt}`.
+- [ ] No "meeting-prep" session: session is created with the agent as its only tab (no extra empty shell tab)
+- [ ] Session exists: a new tab is added to it; existing tabs are untouched
+- [ ] Session matched regardless of case (e.g. an existing `Meeting-Prep` session is reused)
+- [ ] With Rex's agent skill installed, Claude Code renames the session (e.g. "acme-pipeline-prep"): the next Test Countdown reuses that same session (no duplicate) and renames it back to "meeting-prep"
+- [ ] Changing the Session setting to a new name creates a new session with that name
+- [ ] Tab named "<start time> <title>", e.g. "2:00 PM Test Meeting"; very long titles end in "…"; simultaneous meetings add "+N"
+- [ ] Focus on, Rex running, Remote Control on: Rex comes to the front showing the new tab, even if another session or another tab of the prep session was showing
+- [ ] Focus on, Remote Control off: Rex comes to the front on the prep session (previously selected tab); log warns to turn on Remote Control
+- [ ] Focus on, Rex not running: Rex launches and shows the new tab (cold start)
+- [ ] First run: macOS asks to let Meetings Countdown Pro control Rex; after allowing, later launches don't ask
+- [ ] Focus off: tab is created without raising Rex or changing the tab Rex shows; with Rex quit, it isn't launched and the tab is there on next open
+- [ ] Agent finds `claude` even when its PATH entry is only in `~/.zshrc`
+- [ ] Agent starts in the working directory; a missing directory shows a `cd` error in the tab
+- [ ] Quitting the agent closes its tab
+- [ ] Countdown animation and audio are not delayed by the Rex launch (`--debug`: "[sync] AI agent launch blocked main thread" stays near 0 ms)
+- [ ] Close earlier tabs on: tabs from previous days (edit dates in `~/.config/meetings-countdown-pro/rex-tabs.json` to test) are closed; today's tabs and tabs you opened yourself are kept
+- [ ] App started from a Rex terminal (`python -m meetings_countdown_pro`): prep tab still goes to the prep session, not the terminal's session
+- [ ] Rex not installed: warning logged, countdown proceeds normally
 
 ---
 

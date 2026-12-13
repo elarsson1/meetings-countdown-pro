@@ -57,6 +57,7 @@ meetings-countdown-pro/
 │   ├── favicon_cache.py           # Async favicon fetching + disk cache
 │   ├── notification_state.py      # Dedup state (notified.json)
 │   ├── agent_launcher.py          # AI Integration: terminal launch
+│   ├── rex_launcher.py            # AI Integration: Rex session/tab launch
 │   └── assets/                    # SVG icons (includes icon.svg for About dialog)
 ├── assets/                        # App icon (SVG source + .icns)
 ├── tests/                         # Automated test suite (pytest + pytest-qt)
@@ -90,6 +91,7 @@ This sets the log level to `DEBUG` (default is `INFO`). Log output goes to stder
 | `calendar_service.py` | EventKit queries, attendee parsing, meeting filtering |
 | `audio_player.py` | Audio load/play/stop, device selection, sync timing |
 | `agent_launcher.py` | AI integration command assembly, terminal launch |
+| `rex_launcher.py` | Rex CLI path, session lookup/creation, tab open/close, bring-to-front failures |
 | `settings_window.py` | Settings save/load issues |
 
 ### Tick / Audio Sync Diagnostics
@@ -202,7 +204,7 @@ pyinstaller MeetingsCountdownPro.spec --noconfirm && codesign --force --deep -s 
 
 ## Testing
 
-The project has an automated test suite (315 tests) and a manual test checklist. See [TESTING.md](./TESTING.md) for full details.
+The project has an automated test suite (389 tests) and a manual test checklist. See [TESTING.md](./TESTING.md) for full details.
 
 ### Running Automated Tests
 

@@ -14,7 +14,7 @@ When a countdown starts and AI Integration is enabled, the app:
 
 1. Gathers meeting context (title, attendees, time, organizations, video link, calendar) into a JSON structure.
 2. Substitutes that data into your configured prompt template.
-3. Launches your configured command in a new terminal window with the assembled prompt.
+3. Launches your configured command in a new terminal window with the assembled prompt (or, with [Rex](#rex), in a new tab of a meeting-prep session).
 
 The terminal session is fully interactive and persists after the countdown ends. The app launches it and gets out of the way.
 
@@ -40,10 +40,57 @@ Which terminal app to open for the agent session:
 | **Terminal.app** | Built-in macOS terminal. Always available. |
 | **[iTerm2](https://iterm2.com/)** | Popular third-party terminal. Must be installed separately. |
 | **[Ghostty](https://ghostty.org/)** | Modern GPU-accelerated terminal. Requires Ghostty 1.3 or later (for AppleScript support). Must be installed separately. |
+| **[Rex](https://www.superlogical.com/rex)** | The agentic terminal for your agentic countdown. Opens a tab in a dedicated meeting-prep session instead of yet another window. Requires macOS 15 or later. Must be installed separately. See [Rex](#rex). |
 
-The app uses AppleScript to create a new window in the selected terminal. The command runs as a login shell (`zsh -l`), so your login profile is loaded. See [Troubleshooting](#iterm2-a-session-ended-very-soon-after-starting) if your agent CLI isn't found — there's a common gotcha with iTerm2 and where PATH is configured.
+For Terminal.app, iTerm2 and Ghostty, the app uses AppleScript to create a new window, and the command runs as a login shell (`zsh -l`), so your login profile is loaded. Rex works differently: the app creates the session and tab with Rex's `rex` command line, which also loads your `~/.zshrc`, and uses AppleScript only to bring Rex to the front (see [Rex](#rex)). See [Troubleshooting](#iterm2-a-session-ended-very-soon-after-starting) if your agent CLI isn't found — there's a common gotcha with iTerm2 and where PATH is configured.
 
 **Default:** Terminal.app
+
+### Rex
+
+#### An Agentic Countdown Deserves an Agentic Terminal
+
+You've wired a large language model into your meeting countdown. So why is your AI-orchestrated pre-call preparation engine launching into a plain old *window*, like some kind of animal?
+
+[Rex](https://www.superlogical.com/rex), from Superlogical, is a terminal and multiplexer in one: **sessions** (think: projects) hold **tabs**, and agents can tell Rex whether they're working or waiting on you. With Rex selected, each countdown:
+
+1. Creates the prep session (`meeting-prep` by default) if it doesn't exist yet.
+2. Opens a new tab running your agent, named after the meeting, like **2:00 PM Q1 Pipeline Review** (**+1**, **+2** when meetings overlap).
+3. Brings Rex to the front on that tab, launching Rex first if needed.
+
+All your prep lives in one session, tab by tab. Rex keeps it across restarts and reboots, and tabs in the background show whether their agent is still working (for agents that report their status, such as Claude Code). When the agent exits, its tab closes.
+
+| Option | Default | What it does |
+|---|---|---|
+| **Session** | `meeting-prep` | The session that holds your prep tabs. Matched regardless of case; created if missing. Short and hyphenated, Rex-style, so it's easy to reach from the command line: `rex focus -s meeting-prep 2`. |
+| **Bring Rex to the front and show the new tab** | On | Turn off to have the tab open quietly in the background, without launching or raising Rex. |
+| **Close prep tabs from earlier days when a new one opens** | Off | Clears yesterday's news off the desk. Only closes tabs this app opened, and ends the agents running in them. |
+
+**Setup:**
+
+- Rex needs macOS 15 or later. If it isn't installed, the Rex options say **Rex was not found**. The app itself still runs on macOS 13 and later.
+- The first time the app brings Rex to the front, macOS asks whether Meetings Countdown Pro may control Rex. Allow it.
+- Turn on **Remote Control** in Rex (**Settings → General**) so Rex lands on the new tab. Without it, Rex shows the prep session on whichever tab you last had open there.
+
+#### Agents That Rename the Session
+
+With Rex's agent skill installed (`rex skill setup`), Claude Code likes to rename the session after its task, turning `meeting-prep` into something like `acme-pipeline-prep`. The app keeps track of the session by ID and renames it back each time it opens a tab. To head it off, add a line to your **Prompt Template** (Rex's skill tells agents to keep a name you ask for):
+
+```
+I'm running in the Rex session "meeting-prep", which holds prep for many meetings. Keep that session name; don't rename it.
+
+Please help me prep for this meeting: {MeetingData}
+```
+
+For a hard guarantee, add a deny rule to `.claude/settings.json` in your meeting-notes folder (the **Working Directory**). It only applies to Claude Code sessions started there:
+
+```json
+{
+  "permissions": {
+    "deny": ["Bash(rex session rename:*)"]
+  }
+}
+```
 
 ### Working Directory
 
@@ -148,7 +195,7 @@ The `{MeetingData}` variable is replaced with a JSON object containing everythin
 
 ### Simultaneous Meetings
 
-When multiple meetings start at the same time, the `meetings` array contains all of them. Only one terminal session is launched — your agent receives the full context for every simultaneous meeting in a single prompt.
+When multiple meetings start at the same time, the `meetings` array contains all of them. Only one terminal session is launched — your agent receives the full context for every simultaneous meeting in a single prompt. In Rex, that one tab is named after the first meeting, with **+N** for the others.
 
 ## How It Fits Into the Countdown
 
@@ -171,6 +218,9 @@ T-0     ACTION! 🎬 → LIVE 🔴
 
 T+1s    "Good morning everyone, let me pull up where we left off..."
         ↳ You are now a meetings superhero
+
+T+3h    Next countdown. With Rex, a new tab opens in the same meeting-prep
+        session, with this morning's prep one tab over
 ```
 
 Here's what that looks like in practice — Claude Code receiving the meeting context and prepping you while the countdown runs:
@@ -198,7 +248,7 @@ The app takes care to prevent shell injection when assembling the command:
 1. JSON string values are escaped via `json.dumps(ensure_ascii=True)` — quotes and special characters are handled, and unicode/emoji are escaped to `\uXXXX` sequences.
 2. The entire rendered prompt is wrapped with `shlex.quote()` for safe shell passing.
 
-The assembled command is written to a temporary launch script (`~/.config/meetings-countdown-pro/agent-launch.sh`) and executed via the selected terminal application.
+The assembled command is written to a temporary launch script (`~/.config/meetings-countdown-pro/agent-launch.sh`) and executed via the selected terminal application. With Rex, the command is handed to the `rex` CLI as an argument instead, and Rex stores it with the tab, as it does for any tab.
 
 ## Testing Your Setup
 
@@ -216,6 +266,9 @@ See [Test Mode](test-mode.md) for details.
 | Prompt looks wrong or is truncated | Make sure you're not wrapping `{Prompt}` in quotes in your command template. The app handles escaping automatically. |
 | Agent gets garbled meeting data | Check your prompt template — `{MeetingData}` should appear exactly once, spelled exactly as shown (case-sensitive, with curly braces). |
 | Nothing happens when countdown starts | Verify AI Integration is enabled — check both the Settings tab and the menu bar toggle. |
+| Rex: "Rex was not found" in Settings | Install Rex from [superlogical.com/rex](https://www.superlogical.com/rex) (macOS 15 or later) and open it once. |
+| Rex: the tab opens but Rex doesn't come to the front | Allow Meetings Countdown Pro to control Rex in **System Settings → Privacy & Security → Automation**, and check that **Bring Rex to the front** is on. |
+| Rex: tabs open in the wrong session | The app uses the first session whose name matches the **Session** setting. Rename one of the sessions, or change the setting. |
 
 ### iTerm2: "A session ended very soon after starting"
 

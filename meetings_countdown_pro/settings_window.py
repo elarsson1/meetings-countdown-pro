@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 )
 
 from meetings_countdown_pro.audio_player import AudioPlayer
+from meetings_countdown_pro.rex_launcher import find_rex_cli
 from meetings_countdown_pro.settings import Settings
 
 
@@ -631,8 +632,26 @@ class SettingsWindow(QDialog):
         self._agent_terminal.addItem("Terminal.app", "terminal")
         self._agent_terminal.addItem("iTerm2", "iterm2")
         self._agent_terminal.addItem("Ghostty", "ghostty")
+        self._agent_terminal.addItem("Rex", "rex")
         gl.addRow("Application", self._agent_terminal)
         layout.addWidget(group)
+
+        # Rex options (shown only when Rex is the terminal)
+        self._rex_group = QGroupBox("Rex")
+        rl = QFormLayout(self._rex_group)
+        self._rex_session = QLineEdit()
+        self._rex_session.setPlaceholderText("meeting-prep")
+        rl.addRow("Session", self._rex_session)
+        self._rex_focus = QCheckBox("Bring Rex to the front and show the new tab")
+        rl.addRow(self._rex_focus)
+        self._rex_close_old = QCheckBox("Close prep tabs from earlier days when a new one opens")
+        rl.addRow(self._rex_close_old)
+        self._rex_status = QLabel()
+        self._rex_status.setWordWrap(True)
+        self._rex_status.setStyleSheet("color: #888; font-size: 11px;")
+        rl.addRow(self._rex_status)
+        layout.addWidget(self._rex_group)
+        self._agent_terminal.currentIndexChanged.connect(self._update_rex_group)
 
         # Working Directory
         group = QGroupBox("Working Directory")
@@ -678,6 +697,42 @@ class SettingsWindow(QDialog):
 
         layout.addStretch()
         return page
+
+    def _update_rex_group(self) -> None:
+        """Show the Rex options only for Rex, and say if Rex can't be found."""
+        is_rex = self._agent_terminal.currentData() == "rex"
+        self._rex_group.setVisible(is_rex)
+        if not is_rex:
+            return
+        self._grow_to_fit()
+        if find_rex_cli(self._settings.agent_rex_cli_path):
+            self._rex_status.setText(
+                "Each countdown opens a tab named after the meeting in this "
+                "session, creating the session if needed."
+            )
+            self._rex_status.setStyleSheet("color: #888; font-size: 11px;")
+        else:
+            self._rex_status.setText(
+                "Rex was not found. Install Rex (macOS 15 or later) from "
+                "superlogical.com/rex."
+            )
+            self._rex_status.setStyleSheet("color: #d9822b; font-size: 11px;")
+
+    def _grow_to_fit(self) -> None:
+        """Grow an open window so newly shown options aren't squeezed.
+
+        Qt sizes the window once, when it opens; showing the Rex options
+        afterwards would otherwise compress every group on the tab.
+        """
+        if not self.isVisible():
+            return
+        wanted = self.sizeHint().height()
+        screen = self.screen()
+        if screen is not None:
+            frame = self.frameGeometry().height() - self.height()
+            wanted = min(wanted, screen.availableGeometry().height() - frame)
+        if self.height() < wanted:
+            self.resize(self.width(), wanted)
 
     def _browse_agent_dir(self) -> None:
         current = self._agent_working_dir.text() or "~"
@@ -762,6 +817,10 @@ class SettingsWindow(QDialog):
         self._agent_working_dir.setText(s.agent_working_dir)
         self._agent_command.setText(s.agent_command_template)
         self._agent_prompt.setPlainText(s.agent_prompt_template)
+        self._rex_session.setText(s.agent_rex_session)
+        self._rex_focus.setChecked(s.agent_rex_focus)
+        self._rex_close_old.setChecked(s.agent_rex_close_old_tabs)
+        self._update_rex_group()
 
     def _save(self) -> None:
         s = self._settings
@@ -817,6 +876,9 @@ class SettingsWindow(QDialog):
         s.agent_working_dir = self._agent_working_dir.text().strip() or "~"
         s.agent_command_template = self._agent_command.text().strip()
         s.agent_prompt_template = self._agent_prompt.toPlainText().strip()
+        s.agent_rex_session = self._rex_session.text().strip() or "meeting-prep"
+        s.agent_rex_focus = self._rex_focus.isChecked()
+        s.agent_rex_close_old_tabs = self._rex_close_old.isChecked()
 
         s.validate()
         s.save()
