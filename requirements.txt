@@ -1,6 +1,7 @@
-PyQt6>=6.11,<7
-PyQt6-Qt6>=6.11,<7
-pyobjc-core>=12.2
-pyobjc-framework-EventKit>=12.2
+# Qt 6.12 requires macOS 14.4; stay on 6.11.x while the app supports macOS 13.
+PyQt6>=6.11,<6.12
+PyQt6-Qt6>=6.11.2,<6.12
+pyobjc-core>=13.1
+pyobjc-framework-EventKit>=13.1
 requests>=2.34,<3
-certifi>=2026.10.19
+certifi>=2026.11.20

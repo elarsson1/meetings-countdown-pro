@@ -110,7 +110,7 @@ Without `--debug` only a one-line "Audio lag … visual ticks shifted by …" me
 
 Release builds **must** use a venv created from the [python.org macOS installer](https://www.python.org/downloads/macos/), not Homebrew. PyInstaller bundles the interpreter you build with, and Homebrew's Python is compiled for the OS it was built on (e.g. macOS 27), so the resulting app won't launch on older macOS versions. The python.org build targets macOS 11 on Apple Silicon (10.15 for its Intel slice), below the app's macOS 13 minimum (set by Qt 6.11).
 
-The spec file enforces this: the build fails if the interpreter targets a newer macOS than `MIN_MACOS` in `MeetingsCountdownPro.spec`. To check a venv yourself (python.org prints `10.15`; Homebrew prints the host macOS version, e.g. `27`):
+The spec file enforces this: the build fails if the interpreter, or the installed Qt, targets a newer macOS than `MIN_MACOS` in `MeetingsCountdownPro.spec`. Qt raises its minimum in minor releases (Qt 6.12 requires macOS 14.4), which is why `requirements.txt` caps PyQt6 below 6.12. To check a venv yourself (python.org prints `10.15`; Homebrew prints the host macOS version, e.g. `27`):
 
 ```bash
 python -c "import sysconfig; print(sysconfig.get_config_var('MACOSX_DEPLOYMENT_TARGET'))"

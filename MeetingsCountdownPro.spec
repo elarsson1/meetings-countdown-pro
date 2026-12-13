@@ -24,6 +24,31 @@ if tuple(map(int, _py_target.split("."))) > tuple(map(int, MIN_MACOS.split("."))
         f"framework installer instead (see CONTRIBUTING.md)."
     )
 
+
+def _version_tuple(text):
+    return tuple(int(part) for part in text.split("."))
+
+
+# Qt must not target a newer macOS either. Qt minor releases raise their
+# minimum (6.12 needs macOS 14.4), and pip will happily install one.
+import subprocess  # noqa: E402
+import PyQt6  # noqa: E402
+
+_qtcore = Path(PyQt6.__file__).parent / "Qt6/lib/QtCore.framework/Versions/A/QtCore"
+_build = subprocess.run(["vtool", "-show-build", str(_qtcore)], capture_output=True, text=True)
+_qt_minos = next(
+    (line.split()[1] for line in _build.stdout.splitlines() if line.strip().startswith("minos")),
+    None,
+)
+if _qt_minos is None:
+    raise SystemExit(f"Could not read the minimum macOS of {_qtcore} with vtool: {_build.stderr.strip()}")
+if _version_tuple(_qt_minos) > _version_tuple(MIN_MACOS):
+    raise SystemExit(
+        f"The installed Qt requires macOS {_qt_minos}, newer than the app's minimum "
+        f"of macOS {MIN_MACOS}. Install a Qt version that supports it (see the cap "
+        f"in requirements.txt), or raise MIN_MACOS deliberately."
+    )
+
 block_cipher = None
 
 ROOT = Path(SPECPATH)
